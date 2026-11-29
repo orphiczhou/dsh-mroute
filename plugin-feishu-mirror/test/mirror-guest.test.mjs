@@ -48,10 +48,17 @@ assert.equal(m.mirror.guestAllowed(msg({ mentions: [{ openId: 'ou_other' }] }), 
 assert.equal(m.mirror.guestAllowed(msg(), undefined), false, 'bot id unresolved → denied (tightened)');
 assert.equal(m.mirror.guestAllowed(msg({ chatId: 'oc_not_mirror' }), BOT), false, 'non-mirror group → denied');
 assert.equal(m.mirror.guestAllowed(msg({ chatType: 'p2p' }), BOT), false, 'p2p → denied');
+assert.equal(m.mirror.guestAllowed(msg({ messageType: 'sticker', text: undefined }), BOT), false, 'sticker stays denied');
 assert.equal(m.mirror.guestAllowed(msg({ messageType: 'image', text: undefined, mentions: [] }), BOT), true, 'image → allowed without @ (attachments cannot mention)');
 assert.equal(m.mirror.guestAllowed(msg({ messageType: 'file', text: undefined, mentions: [] }), undefined), true, 'file → allowed without @ and without a resolved bot id');
 assert.equal(m.mirror.guestAllowed(msg({ messageType: 'image', text: undefined, chatId: 'oc_not_mirror' }), BOT), false, 'image in non-mirror group → denied');
-assert.equal(m.mirror.guestAllowed(msg({ messageType: 'sticker', text: undefined }), BOT), false, 'sticker stays denied');
+// an operator never takes the guest route — their attachments stay unattributed and un-echoed
+assert.equal(m.mirror.guestAllowed(msg({ openId: ADMIN, messageType: 'image', text: undefined, mentions: [] }), BOT), false, 'operator image → not a guest message');
+assert.equal(m.mirror.guestAllowed(msg({ openId: ADMIN, mentions: [BOT] }), BOT), false, 'operator @bot text → not a guest message');
+// rich text (pasted screenshot) is already translated: an image with a caption needs no @, a text-only post does
+assert.equal(m.mirror.guestAllowed(msg({ messageType: 'image', text: '这是个图片', mentions: [] }), BOT), true, 'pasted screenshot with caption → allowed without @');
+assert.equal(m.mirror.guestAllowed(msg({ messageType: 'text', text: '周报\n请看', mentions: [] }), BOT), false, 'text-only post without @ → denied like any text');
+assert.equal(m.mirror.guestAllowed(msg({ messageType: 'text', text: '请看', mentions: [{ openId: BOT }] }), BOT), true, 'text-only post with @bot → allowed');
 assert.equal(m.mirror.isOperator(ADMIN), true);
 assert.equal(m.mirror.isOperator(GUEST), false);
 
@@ -126,8 +133,19 @@ assert.match(a.queued[0].content[0].text, /^\[飞书群 · 叶晨\] 发来一张
 assert.deepEqual(a.queued[0].content[1], { type: 'image', attachment: { id: 'att_img' } }, 'image goes through the attachment service as an image block');
 assert.equal(a.queued[0].source.surface, 'feishu', 'injected message is marked as feishu-sourced (no re-echo)');
 assert.equal(a.saved[0].mediaType, 'image/png');
-assert.deepEqual(a.reacted, [{ messageId: 'om_att', emoji: 'EYES' }], 'eyes reaction marks the attachment as taken up');
+assert.deepEqual(a.reacted, [{ messageId: 'om_att', emoji: 'Get' }], 'a valid emoji reaction marks the attachment as taken up');
 assert.equal(a.mirror.lastUserMessage.get(CHAT), 'om_att', 'attachment message becomes the reply anchor');
+
+// pasted screenshot with a caption (already translated to an image message with text)
+a = await attachmentMirror({ guest: true });
+a.mirror.handleInbound(msg({
+    messageType: 'image', text: '这是个图片', mentions: [], imageKey: 'img_1', imageKeys: ['img_1', 'img_2'], messageId: 'om_shot',
+}), { guest: true });
+await new Promise((r) => setTimeout(r, 40));
+assert.equal(a.sent.at(-1).text, '👤 叶晨：[图片]', 'the echo stays short even with a caption');
+assert.deepEqual(a.queued.at(-1).content.map((b) => b.type), ['text', 'image', 'image', 'text'], 'description, both images, then the caption');
+assert.equal(a.queued.at(-1).content.at(-1).text, '[飞书群 · 叶晨] 附言：这是个图片');
+assert.equal(a.reacted.at(-1).emoji, 'Get');
 
 a = await attachmentMirror({ guest: false });
 assert.equal(a.sent.length, 0, 'operator attachments are not re-echoed');

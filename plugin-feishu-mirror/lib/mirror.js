@@ -248,6 +248,8 @@ export class SessionMirror {
      * any group member in when they @-mention the bot; the bot id must be
      * resolved, otherwise an @ aimed at someone else could drive the session.
      * Images and files cannot carry an @, so they are admitted on their own.
+     * Operators never take this path: their messages (attachments included)
+     * go through the operator route without attribution or group echo.
      */
     guestAllowed(message, botOpenId) {
         if (this.config.mirrorGuestMode !== 'mention')
@@ -255,6 +257,8 @@ export class SessionMirror {
         if (message.chatType !== 'group')
             return false;
         if (this.store.get().chatBindings?.[message.chatId] === undefined)
+            return false;
+        if (this.isOperator(message.openId))
             return false;
         if (ATTACHMENT_TYPES.has(message.messageType))
             return true;

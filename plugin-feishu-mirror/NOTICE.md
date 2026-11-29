@@ -15,8 +15,8 @@
   - 新增 `test/`：`mirror-guest.test.mjs`（多人协作准入真值表与署名注入）、`bot-open-id.test.mjs`（`fetchBotOpenId` 两种响应形状回归）、`send-files.test.mjs`（附件路径边界、分流与上传/发送失败区分）。
   - 卡片改为 schema 1.0（`wide_screen_mode` + markdown），群内有用户消息时用 `reply` 锚定回复；回复按 3500 字符分段。
   - **附件发送**：新增 `lib/send-files.js`（路径解析/边界/大小校验/图片-文件分流/上传发送编排）、`lib/send-tool.js`（注册 agent 工具 `feishu_send`，按调用会话 `exec.agent.session.id` 找镜像群、按 `header.cwd` 解析路径）；`lib/lark-client.js` 新增 `uploadImage`/`uploadFile`/`sendImage`/`sendFile`；`lib/mirror.js` 新增 `chatIdOf`；`lib/index.js` 在 bot 启动后注册工具、teardown 与启动失败路径释放。
-
-   - **入站附件**：新增 `lib/receive-files.js`（图片经宿主附件服务成图像块，无服务时落盘降级；文件落盘到会话 cwd 的 `feishu-inbound/` 并可选附文件块；大小上限与失败原因）；`lib/inbound.js` 解析 `file` 消息的 `file_key` / `file_name`；`lib/lark-client.js` 新增 `downloadResource`（`downloadImage` 改为其别名）；`lib/mirror.js` 的 `guestAllowed` 对图片/文件免 @ 放行，`handleInbound` 把附件交给 `receiveAttachment`（署名注入、群内回显、👀 表情、失败提示），新增 `promptContent`；新增 `test/receive-files.test.mjs`。
+   - **入站附件**：新增 `lib/receive-files.js`（图片经宿主附件服务成图像块，无服务时落盘降级；文件落盘到会话 cwd 的 `feishu-inbound/` 并可选附文件块；大小上限与失败原因）；`lib/inbound.js` 解析 `file` 消息的 `file_key` / `file_name`，以及富文本 `post`（粘贴的截图：内嵌图逐张成图像块、说明文字作附言、纯文字按文本处理）；`lib/lark-client.js` 新增 `downloadResource`（`downloadImage` 改为其别名）；`lib/mirror.js` 的 `guestAllowed` 对图片/文件免 @ 放行（管理员不走此路），`handleInbound` 把附件交给 `receiveAttachment`（署名注入、群内回显、收到表情、失败提示），新增 `promptContent`；新增 `test/receive-files.test.mjs`、`test/rich-text.test.mjs`。
    - **上游缺陷修复（日志桥）**：`bridgeSdkLogger` 对非字符串日志参数用 `JSON.stringify`，而 SDK 在资源下载得到非 JSON 响应时会以 warn 级打出含 TLSSocket 的原始响应对象，`JSON.stringify` 抛 `Converting circular structure to JSON`，使**资源下载请求本身失败**（上游私聊收图路径同样受影响）。改为循环安全、截长的对象描述。
+   - **上游缺陷修复（表情键）**：`EMOJI_SEEN` 原值 `EYES` 不是飞书合法的 `emoji_type`（接口回 `231001 reaction type is invalid`），「已收到」表情从未加上；改为合法的 `Get`。`EMOJI_DONE` 保持 `THUMBSUP`；错误分支的 `THUMBSDOWN` 改为表内的 `ThumbsDown`。
 
 原包 LICENSE 保留在 `LICENSE`（Apache-2.0）。本 fork 的修改同样按 Apache-2.0 发布。

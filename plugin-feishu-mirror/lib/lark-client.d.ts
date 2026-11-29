@@ -145,5 +145,5 @@ export declare class LarkClient implements LarkGateway {
     fetchBotOpenId(): Promise<string | undefined>;
 }
 /** Emoji keys used by the bot (Feishu reaction API emoji_type values). */
-export declare const EMOJI_SEEN = "EYES";
+export declare const EMOJI_SEEN = "Get";
 export declare const EMOJI_DONE = "THUMBSUP";

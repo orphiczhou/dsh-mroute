@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import {
     INBOUND_FAILURE_TEXT,
     MAX_INBOUND_IMAGE_BYTES,
+    MAX_INBOUND_IMAGES,
+    describeImages,
     inboundPath,
     inboundStamp,
     parseFileContent,
@@ -194,4 +196,73 @@ test('failures map to the reasons the group is told about', async () => {
     }
     for (const reason of ['download-failed', 'empty-file', 'unsupported-image-type', 'image-too-large', 'file-too-large', 'write-failed'])
         assert.equal(typeof INBOUND_FAILURE_TEXT[reason], 'string', `${reason} has group-facing text`);
+});
+
+// --- rich-text messages: several inline images + a caption ---------------------
+
+test('every inline image of a rich-text message is fetched and admitted; the caption trails', async () => {
+    const saved = [];
+    const attachments = { saveImage: async (i) => { const id = `att_${saved.length + 1}`; saved.push(i); return { id }; } };
+    const lark = larkReturning(PNG);
+    const out = await receiveAttachment({
+        lark, attachments, speaker: '[飞书群 · 叶晨]',
+        message: { messageId: 'om_1', messageType: 'image', imageKey: 'img_1', imageKeys: ['img_1', 'img_2'], text: '左边是现状，右边是目标', cwd: 'D:\\work' },
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.savedPath, undefined);
+    assert.equal(out.bytes, PNG.length * 2, 'bytes are the total of all images');
+    assert.deepEqual(lark.calls.map((c) => c.key), ['img_1', 'img_2'], 'each key is fetched once, in order');
+    assert.deepEqual(saved.map((i) => i.name), ['feishu-image-1.png', 'feishu-image-2.png'], 'multi-image names are numbered so disk copies cannot collide');
+    assert.deepEqual(out.blocks.map((b) => b.type), ['text', 'image', 'image', 'text']);
+    assert.deepEqual(out.blocks.slice(1, 3), [{ type: 'image', attachment: { id: 'att_1' } }, { type: 'image', attachment: { id: 'att_2' } }]);
+    assert.equal(out.blocks[0].text, '[飞书群 · 叶晨] 发来 2 张图片（70 B / 70 B，共 140 B），均见附图。');
+    assert.equal(out.blocks[3].text, '[飞书群 · 叶晨] 附言：左边是现状，右边是目标');
+});
+
+test('a multi-image message without the service saves numbered copies and lists them once', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'feishu-inbound-'));
+    try {
+        const at = new Date(2026, 10, 29, 19, 30, 0);
+        const out = await receiveAttachment({
+            lark: larkReturning(PNG), attachments: undefined, speaker: '',
+            message: { messageId: 'om_1', messageType: 'image', imageKey: 'img_1', imageKeys: ['img_1', 'img_2'], cwd }, date: at,
+        });
+        assert.equal(out.ok, true);
+        assert.equal(out.savedPath, undefined, 'savedPath describes a single file only');
+        assert.equal(out.blocks.length, 1, 'nothing inline — the model reads the paths');
+        const dir = join(cwd, 'feishu-inbound');
+        assert.equal(out.blocks[0].text, `发来 2 张图片（70 B / 70 B，共 140 B），已保存到：${join(dir, '20261129-193000-feishu-image-1.png')}；${join(dir, '20261129-193000-feishu-image-2.png')}。`);
+        assert.deepEqual(new Uint8Array(await readFile(join(dir, '20261129-193000-feishu-image-2.png'))), PNG, 'the second image is intact');
+    }
+    finally {
+        await rm(cwd, { recursive: true, force: true });
+    }
+});
+
+test('one failed image fails the whole message before anything is described', async () => {
+    const keys = ['img_1', 'img_2'];
+    const lark = { downloadResource: async (messageId, key) => (key === 'img_1' ? PNG : undefined) };
+    const out = await receiveAttachment({
+        lark, attachments: undefined, speaker: '', message: { messageId: 'om_1', messageType: 'image', imageKey: 'img_1', imageKeys: keys, cwd: 'D:\\work' },
+    });
+    assert.deepEqual(out, { ok: false, reason: 'download-failed' });
+});
+
+test('images beyond the per-message cap are counted, not fetched', async () => {
+    const keys = Array.from({ length: MAX_INBOUND_IMAGES + 2 }, (_, i) => `img_${i + 1}`);
+    const lark = larkReturning(PNG);
+    const attachments = { saveImage: async () => ({ id: 'att' }) };
+    const out = await receiveAttachment({
+        lark, attachments, speaker: '[飞书群 · 叶晨]', message: { messageId: 'om_1', messageType: 'image', imageKey: keys[0], imageKeys: keys, cwd: 'D:\\work' },
+    });
+    assert.equal(out.ok, true);
+    assert.equal(lark.calls.length, MAX_INBOUND_IMAGES, 'only the first MAX_INBOUND_IMAGES keys are downloaded');
+    assert.equal(out.blocks.filter((b) => b.type === 'image').length, MAX_INBOUND_IMAGES);
+    assert.match(out.blocks[0].text, /^\[飞书群 · 叶晨\] 发来 9 张图片（70 B \/ 70 B \/ 70 B \/ 70 B \/ 70 B \/ 70 B \/ 70 B \/ 70 B \/ 70 B，共 630 B），均见附图。另有 2 张未读取。$/);
+});
+
+test('describeImages keeps the single-image wording and stays clean without a speaker', () => {
+    assert.equal(describeImages({ speaker: '', images: [{ bytes: 70 }], dropped: 0 }), '发来一张图片（见附图，70 B）。');
+    assert.equal(describeImages({ speaker: '[飞书群 · 叶晨]', images: [{ bytes: 70 }], dropped: 1 }), '[飞书群 · 叶晨] 发来 1 张图片（70 B，共 70 B），均见附图。另有 1 张未读取。');
+    assert.equal(describeImages({ speaker: '', images: [{ bytes: 70, savedPath: 'C:\\a.png' }, { bytes: 91 }], dropped: 0 }), '发来 2 张图片（70 B / 91 B，共 161 B），已保存到：C:\\a.png。');
 });

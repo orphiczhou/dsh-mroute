@@ -17,6 +17,8 @@ import { imageExtensionOf, sniffImageMediaType } from './image.js';
 /** Mirrors the outbound limits: images ≤ 10 MB, files ≤ 30 MB. */
 export const MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_INBOUND_FILE_BYTES = 30 * 1024 * 1024;
+/** Inline images fetched from one rich-text message; the rest are reported, not fetched. */
+export const MAX_INBOUND_IMAGES = 9;
 export const INBOUND_DIR_NAME = 'feishu-inbound';
 /** Human-readable reason → what the group is told when an attachment cannot enter the session. */
 export const INBOUND_FAILURE_TEXT = {
@@ -86,11 +88,62 @@ export function describeInbound({ speaker, kind, fileName, bytes, savedPath }) {
     }
     return `${lead}发来文件 ${fileName}（${formatSize(bytes)}），已保存到：${savedPath}`;
 }
+/**
+ * Same, for a rich-text message carrying several inline images. `images` are
+ * `{ bytes, savedPath? }` in reading order; `dropped` counts images beyond
+ * {@link MAX_INBOUND_IMAGES} that were not fetched.
+ */
+export function describeImages({ speaker, images, dropped = 0 }) {
+    if (images.length === 1 && dropped === 0)
+        return describeInbound({ speaker, kind: 'image', bytes: images[0].bytes, savedPath: images[0].savedPath });
+    const lead = typeof speaker === 'string' && speaker !== '' ? `${speaker} ` : '';
+    const total = images.reduce((sum, image) => sum + image.bytes, 0);
+    const sizes = images.map((image) => formatSize(image.bytes)).join(' / ');
+    const saved = images.filter((image) => image.savedPath !== undefined).map((image) => image.savedPath);
+    const base = `发来 ${images.length} 张图片（${sizes}，共 ${formatSize(total)}）`;
+    const tail = dropped > 0 ? `另有 ${dropped} 张未读取。` : '';
+    if (saved.length === 0)
+        return `${lead}${base}，均见附图。${tail}`.trim();
+    return `${lead}${base}，已保存到：${saved.join('；')}。${tail}`.trim();
+}
 async function saveToDisk(cwd, fileName, bytes, date) {
     const target = inboundPath(cwd, fileName, date);
     await mkdir(inboundDir(cwd), { recursive: true });
     await writeFile(target, bytes);
     return target;
+}
+/**
+ * Fetch and admit one inline image. Resolves to `{ ok: true, bytes, ref }`
+ * when the host attachment service took it, `{ ok: true, bytes, savedPath }`
+ * when it is only on disk, or `{ ok: false, reason }`.
+ */
+async function receiveImage(lark, attachments, message, imageKey, index, count, date) {
+    const bytes = await lark.downloadResource(message.messageId, imageKey, 'image');
+    if (bytes === undefined || bytes.length === 0)
+        return { ok: false, reason: bytes !== undefined && bytes.length === 0 ? 'empty-file' : 'download-failed' };
+    if (bytes.length > MAX_INBOUND_IMAGE_BYTES)
+        return { ok: false, reason: 'image-too-large' };
+    const mediaType = sniffImageMediaType(bytes);
+    if (mediaType === undefined)
+        return { ok: false, reason: 'unsupported-image-type' };
+    const fileName = `feishu-image${count > 1 ? `-${index + 1}` : ''}.${imageExtensionOf(mediaType)}`;
+    let ref;
+    if (attachments !== undefined && typeof attachments.saveImage === 'function') {
+        const limits = attachments.imageLimits;
+        if (limits !== undefined && typeof limits.maxImageBytes === 'number' && bytes.length > limits.maxImageBytes)
+            return { ok: false, reason: 'image-too-large' };
+        try {
+            ref = await attachments.saveImage({ data: bytes, mediaType, name: fileName });
+        }
+        catch (error) {
+            if (attachments.isAttachmentError?.(error) !== true)
+                throw error;
+            ref = undefined; // admission refused — fall through to the on-disk copy
+        }
+    }
+    if (typeof ref !== 'undefined')
+        return { ok: true, bytes: bytes.length, ref };
+    return { ok: true, bytes: bytes.length, savedPath: await saveToDisk(message.cwd, fileName, bytes, date) };
 }
 /**
  * Download and admit one image / file message.
@@ -100,60 +153,47 @@ async function saveToDisk(cwd, fileName, bytes, date) {
  * profile has one. Resolves to `{ ok: true, kind, fileName?, savedPath?,
  * blocks }` — `blocks` is ready-made user-message content — or `{ ok: false,
  * reason }` with a key of {@link INBOUND_FAILURE_TEXT}.
+ *
+ * A rich-text message may carry several inline images (`message.imageKeys`)
+ * and a caption (`message.text`): every image becomes an image block (or an
+ * on-disk copy), the caption is appended as a trailing text block.
  */
 export async function receiveAttachment({ lark, attachments, message, speaker, date = new Date() }) {
     const isImage = message.messageType === 'image';
     const key = isImage ? message.imageKey : message.fileKey;
     if (typeof key !== 'string' || key === '')
         return { ok: false, reason: 'download-failed' };
-    const bytes = isImage
-        ? await lark.downloadResource(message.messageId, key, 'image')
-        : await lark.downloadResource(message.messageId, key, 'file');
-    if (bytes === undefined || bytes.length === 0)
-        return { ok: false, reason: bytes !== undefined && bytes.length === 0 ? 'empty-file' : 'download-failed' };
+    const lead = typeof speaker === 'string' && speaker !== '' ? `${speaker} ` : '';
     if (isImage) {
-        if (bytes.length > MAX_INBOUND_IMAGE_BYTES)
-            return { ok: false, reason: 'image-too-large' };
-        const mediaType = sniffImageMediaType(bytes);
-        if (mediaType === undefined)
-            return { ok: false, reason: 'unsupported-image-type' };
-        const fileName = `feishu-image.${imageExtensionOf(mediaType)}`;
-        let ref;
-        if (attachments !== undefined && typeof attachments.saveImage === 'function') {
-            const limits = attachments.imageLimits;
-            if (limits !== undefined && typeof limits.maxImageBytes === 'number' && bytes.length > limits.maxImageBytes)
-                return { ok: false, reason: 'image-too-large' };
-            try {
-                ref = await attachments.saveImage({ data: bytes, mediaType, name: fileName });
-            }
-            catch (error) {
-                if (attachments.isAttachmentError?.(error) !== true)
-                    throw error;
-                ref = undefined; // admission refused — fall through to the on-disk copy
-            }
+        const keys = Array.isArray(message.imageKeys) && message.imageKeys.length > 0 ? message.imageKeys : [key];
+        const taken = keys.slice(0, MAX_INBOUND_IMAGES);
+        const dropped = keys.length - taken.length;
+        const images = [];
+        const imageBlocks = [];
+        for (const [index, imageKey] of taken.entries()) {
+            const one = await receiveImage(lark, attachments, message, imageKey, index, taken.length, date);
+            if (one.ok !== true)
+                return one;
+            images.push(one);
+            if (one.ref !== undefined)
+                imageBlocks.push({ type: 'image', attachment: one.ref });
         }
-        if (typeof ref !== 'undefined') {
-            return {
-                ok: true,
-                kind: 'image',
-                fileName,
-                bytes: bytes.length,
-                blocks: [
-                    { type: 'text', text: describeInbound({ speaker, kind: 'image', bytes: bytes.length }) },
-                    { type: 'image', attachment: ref },
-                ],
-            };
-        }
-        const savedPath = await saveToDisk(message.cwd, fileName, bytes, date);
+        const blocks = [{ type: 'text', text: describeImages({ speaker, images, dropped }) }, ...imageBlocks];
+        const caption = typeof message.text === 'string' ? message.text.trim() : '';
+        if (caption !== '')
+            blocks.push({ type: 'text', text: `${lead}附言：${caption}` });
         return {
             ok: true,
             kind: 'image',
-            fileName,
-            bytes: bytes.length,
-            savedPath,
-            blocks: [{ type: 'text', text: describeInbound({ speaker, kind: 'image', bytes: bytes.length, savedPath }) }],
+            fileName: images[0].savedPath !== undefined ? basename(images[0].savedPath) : undefined,
+            bytes: images.reduce((sum, image) => sum + image.bytes, 0),
+            savedPath: images.length === 1 ? images[0].savedPath : undefined,
+            blocks,
         };
     }
+    const bytes = await lark.downloadResource(message.messageId, key, 'file');
+    if (bytes === undefined || bytes.length === 0)
+        return { ok: false, reason: bytes !== undefined && bytes.length === 0 ? 'empty-file' : 'download-failed' };
     if (bytes.length > MAX_INBOUND_FILE_BYTES)
         return { ok: false, reason: 'file-too-large' };
     const fileName = message.fileName ?? `file-${inboundStamp(date)}.bin`;

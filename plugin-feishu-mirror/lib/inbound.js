@@ -23,6 +23,55 @@ function mentionKeyOf(entry) {
     return typeof key === 'string' && key !== '' ? key : undefined;
 }
 /**
+ * Rich-text (`post`) content. A screenshot pasted into the composer — with or
+ * without a caption — arrives this way instead of as an `image` message. The
+ * body is either `{"title","content":[[…]]}` or wrapped per client locale
+ * (`{"zh_cn":{"title","content":[[…]]}}`); every line is a list of elements
+ * (`text`, `a`, `at`, `img`, …). Returns the concatenated text and every inline
+ * image key, both in reading order.
+ */
+export function parseRichText(content) {
+    const out = { title: '', text: '', imageKeys: [] };
+    let parsed;
+    try {
+        parsed = JSON.parse(content);
+    }
+    catch {
+        return out;
+    }
+    if (parsed === null || typeof parsed !== 'object')
+        return out;
+    let block = Array.isArray(parsed.content) ? parsed : undefined;
+    if (block === undefined) {
+        block = Object.values(parsed).find((value) => value !== null && typeof value === 'object' && Array.isArray(value.content));
+    }
+    if (block === undefined)
+        return out;
+    out.title = typeof block.title === 'string' ? block.title.trim() : '';
+    const lines = [];
+    for (const line of block.content) {
+        if (!Array.isArray(line))
+            continue;
+        const parts = [];
+        for (const element of line) {
+            if (element === null || typeof element !== 'object')
+                continue;
+            if (element.tag === 'img') {
+                const key = element.image_key;
+                if (typeof key === 'string' && key !== '')
+                    out.imageKeys.push(key);
+            }
+            else if (typeof element.text === 'string') {
+                parts.push(element.text);
+            }
+        }
+        if (parts.length > 0)
+            lines.push(parts.join(''));
+    }
+    out.text = lines.join('\n').trim();
+    return out;
+}
+/**
  * Parse one receive event. Returns undefined when the payload is structurally
  * unusable (no sender/chat/message id) — the caller drops it silently.
  *
@@ -42,7 +91,7 @@ export function parseReceiveEvent(payload) {
     if (openId === undefined || openId === '' || chatId === undefined || chatId === '' || messageId === undefined || messageId === '') {
         return undefined;
     }
-    const messageType = message?.message_type ?? '';
+    let messageType = message?.message_type ?? '';
     const mentionEntries = message?.mentions ?? [];
     const mentions = [];
     for (const entry of mentionEntries) {
@@ -52,6 +101,7 @@ export function parseReceiveEvent(payload) {
     }
     let text;
     let imageKey;
+    let imageKeys;
     let fileKey;
     let fileName;
     if (messageType === 'text') {
@@ -106,6 +156,31 @@ export function parseReceiveEvent(payload) {
             // no usable key — the caller treats it as an unsupported message
         }
     }
+    else if (messageType === 'post') {
+        // Rich text: a pasted screenshot with a caption arrives here rather
+        // than as an `image` message. Inline images turn it into an image
+        // message (every key is fetched, the first drives the checks) with the
+        // text as the caption; a text-only post degrades to plain text.
+        const post = parseRichText(message?.content ?? '');
+        // An @ inside the rich text is the same placeholder as in plain text.
+        let body = post.text;
+        for (const entry of mentionEntries) {
+            const key = mentionKeyOf(entry);
+            if (key !== undefined)
+                body = body.split(key).join(' ');
+        }
+        body = body.trim();
+        if (post.imageKeys.length > 0) {
+            messageType = 'image';
+            imageKey = post.imageKeys[0];
+            imageKeys = post.imageKeys;
+            text = body === '' ? undefined : body;
+        }
+        else {
+            messageType = 'text';
+            text = [post.title, body].filter((part) => part !== '').join('\n').trim();
+        }
+    }
     return {
         openId,
         chatId,
@@ -114,6 +189,7 @@ export function parseReceiveEvent(payload) {
         messageType,
         text,
         imageKey,
+        imageKeys,
         fileKey,
         fileName,
         mentions,

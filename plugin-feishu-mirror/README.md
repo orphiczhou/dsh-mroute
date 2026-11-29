@@ -22,6 +22,9 @@
 > An image goes through the host attachment service as an inline image block (saved under
 > `<session cwd>/feishu-inbound/` when that service is unavailable); a file is saved as
 > `<session cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-<name>` so the agent's tools can read it.
+> A screenshot pasted into the composer (rich text) counts as an image message too: every
+> inline image becomes a block, the typed words are appended as a caption. Non-operators do
+> not need to @-mention the bot for attachments (they still do for text).
 > Operators' attachments are taken as-is; other members' attachments are admitted **without an
 > @-mention** (an attachment cannot carry one), attributed `[飞书群 · <name>]` and echoed as
 > `👤 <name>: [文件] …`. Images ≤ 10 MB, files ≤ 30 MB; a failed download is reported in the group.

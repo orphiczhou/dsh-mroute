@@ -517,6 +517,12 @@ export class LarkClient {
     }
 }
 /** Emoji keys used by the bot (Feishu reaction API emoji_type values). */
-export const EMOJI_SEEN = 'EYES';
+/**
+ * Reaction emoji keys (values of `reaction_type.emoji_type`). Only the keys of
+ * the official 表情文案说明 table are accepted — anything else fails with
+ * 231001 and the reaction silently never appears. Upstream used "EYES", which
+ * is not in the table; "Get" (收到) is the acknowledgement we want.
+ */
+export const EMOJI_SEEN = 'Get';
 export const EMOJI_DONE = 'THUMBSUP';
 //# sourceMappingURL=lark-client.js.map

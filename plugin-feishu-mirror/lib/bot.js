@@ -1959,7 +1959,7 @@ export class FeishuBot {
         if (this.turnOriginMessageId !== undefined) {
             const origin = this.turnOriginMessageId;
             this.turnOriginMessageId = undefined;
-            await this.lark.react(origin, this.runState.turnEndReason === 'error' ? 'THUMBSDOWN' : EMOJI_DONE);
+            await this.lark.react(origin, this.runState.turnEndReason === 'error' ? 'ThumbsDown' : EMOJI_DONE);
         }
     }
     /** Patch the open card into a detached state and forget it (/new). */

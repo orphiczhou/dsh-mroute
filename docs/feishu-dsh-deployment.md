@@ -270,7 +270,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 镜像群原先和管理私聊一样过管理员白名单闸（`decidePairing`）：不在 `operators` 里的群成员发言被静默丢弃，@机器人也无效。新增 `mirrorGuestMode`（默认 `"mention"`）：非白名单成员在**镜像群内 @机器人**即注入，注入文本带 `[飞书群 · <姓名>]` 前缀，群内回显 `👤 <姓名>：…`；不 @ 不注入，且不进入管理命令流（`/stop`、`/resume` 不可用）。姓名经 `im.chatMembers.get` 解析并按群缓存。详见 [feishu-mirror-multi-user.md](feishu-mirror-multi-user.md)（根因、方案对比、实测证据）。
 
-当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.26`。
+当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.27`。
 
 ### 8.2 镜像群附件：`feishu_send` 工具（2026-11-29 冒烟通过）
 
@@ -282,9 +282,11 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 **坑**：`im/v1/files` 的 `file_type` 只接受枚举 `opus|mp4|pdf|xls|doc|ppt|stream`——传 `md`/`html` 返回 `234001 Invalid request param`（SDK 的窄 TS 联合类型是对的）；非枚举扩展名一律走 `stream`，真实扩展名留在 `file_name`。另：单独 `new sdk.Client({…, disableTokenCache:true})` 调 multipart 上传会报 `99991661 Missing access token`（诊断脚本才会遇到；LarkClient 的正常 client 不受影响）。
 
-**待办**：重启 DSH 后在新会话里让 agent 实调 `feishu_send`（本会话 ESM 已驻留，无法热验证工具注册）；四节点同步 mirror.25 时需确认各 app 已开 `im:resource`。
+**实测通过**（mirror.26，2026-11-29 20:21 重启后）：本会话实调 `feishu_send(["tmp/smoke-attach/pixel.png","tmp/smoke-attach/hello.md","tmp/smoke-attach/page.html"])` → 三条都进了本会话镜像群（image `om_x100b7ff5dd9c28a4dfc8af1b3248ce0`、file `om_x100b7ff5ddafc8a0de6b6b8b4830b31` / `om_x100b7ff5ddbd94acc0e494ac701a056`）；工具对既有会话也即时出现（动态注册）。负例 `["C:/Users/sir_c/.dsh/.credentials.yaml","tmp/does-not-exist.png","plugin-feishu-mirror"]` 全部 rejected（`outside-session-cwd` / `not-found` / `not-a-regular-file`），零发送。
 
-### 8.3 镜像群入站附件（2026-11-29 实现并冒烟，待重启实测）
+**待办**：四节点同步 mirror.27 时需确认各 app 已开 `im:resource`。
+
+### 8.3 镜像群入站附件（2026-11-29 实现并冒烟；mirror.26 实测文件通过，mirror.27 修两处缺陷待复测图片）
 
 **背景**：用户反馈「群里人发的附件，也没有传送到 DSH 这边」。源码：`guestAllowed` 只放行 `text`，非管理员发图直接被白名单闸丢弃；`parseReceiveEvent` 不解析 `file` 消息；`mirror.handleInbound` 对非文本一律回「目前只支持文本消息」；上游的 `handleImage` 只服务管理私聊的绑定会话。
 
@@ -292,13 +294,21 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 - `lib/inbound.js` 解析 `file` 消息的 `file_key` / `file_name`（文件名去路径与非法字符）。
 - `lib/lark-client.js` 新增 `downloadResource(messageId, key, 'image'|'file')`（`im.messageResource.get`），`downloadImage` 成为其别名。
 - 新增 `lib/receive-files.js`：图片下载后嗅探格式，经宿主附件服务 `attachments.saveImage` 成图像块（与管理私聊发图同一条路），无服务/准入被拒时落盘到 `<会话 cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-feishu-image.<ext>`；文件落盘到 `<会话 cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-<原文件名>`，宿主支持原样存附件时另附文件块；无 cwd 落 `%TEMP%/dsh-feishu-inbound`；上限图片 10MB / 文件 30MB；失败原因映射为群内中文提示。
-- `lib/mirror.js`：`guestAllowed` 对 `image`/`file` 免 @ 放行（附件带不了 @；`mirrorGuestMode: "off"` 仍拒）；`handleInbound` 把附件交给 `receiveAttachment`——其他成员先回显 `👤 <姓名>：[图片]` / `[文件] <名>`，注入文本带 `[飞书群 · <姓名>]` 署名；管理员原样注入；成功给原消息加 👀；失败回「附件未进入会话：<原因>」。附件消息同时成为回复锚点。
+- `lib/mirror.js`：`guestAllowed` 对 `image`/`file` 免 @ 放行（附件带不了 @；`mirrorGuestMode: "off"` 仍拒）；`handleInbound` 把附件交给 `receiveAttachment`——其他成员先回显 `👤 <姓名>：[图片]` / `[文件] <名>`，注入文本带 `[飞书群 · <姓名>]` 署名；管理员原样注入；成功给原消息加「收到」表情；失败回「附件未进入会话：<原因>」。附件消息同时成为回复锚点。
 
 **上游第二个缺陷（顺带修复）**：`bridgeSdkLogger` 对非字符串日志参数直接 `JSON.stringify`；SDK 在资源下载返回非 JSON 响应时以 warn 级打出原始响应对象（含 TLSSocket/Agent 循环引用），`JSON.stringify` 抛 `Converting circular structure to JSON`，导致**下载请求本身 reject**——上游管理私聊的收图路径同样中招。改为循环安全、按构造器名短路流/套接字对象、截长 2000 字符的描述。修复后 `tmp/diag-resource-get.mjs`：`getReadableStream` 取到 91 字节。
 
 **冒烟**（`tmp/smoke-inbound-download.mjs`，真实 API、不发消息，用 bot 自己先前发到测试群的消息资源）：PNG `img_v3_0217t_91d477f1-…` → 70 B、嗅探为 `image/png`、落盘 `feishu-image.png`；hello.md `file_v3_0017t_3603b14d-…` → 91 B、落盘 `20261129-192552-hello.md`。单测 `test/receive-files.test.mjs` 10/10、`mirror-guest.test.mjs`（含附件流程）全过。
 
-**待办**：重启 DSH 后由群成员在镜像群发一张图、一个文件，核对会话收到图像块/文件路径、群内 `👤 <姓名>：[图片]`、👀 表情；与 `feishu_send` 一起实测。
+**实测（mirror.26，20:21 重启后）**：管理员在群里发 `2026年度IMS内部監査　監査所見一覧.xlsx`（51.9 KB）→ 会话收到 `[飞书群 · 周大成] 发来文件 …，已保存到：D:\Codes\DSH小插件\feishu-inbound\20261129-202524-…xlsx` + 宿主文件块（verbatim 副本 `C:\Users\sir_c\.dsh\attachments\v1\files\1e\1e8a42d0…`，sha256 与 cwd 副本一致，53182 B）——**文件端到端打通**。但暴露两处缺陷，随后发截图又暴露第三处（mirror.27 全部修复）：
+
+1. **管理员误走其他成员路径**：`guestAllowed` 在镜像群判定后对附件直接放行，没排除管理员 → 管理员的附件也带 `[飞书群 · 周大成]` 前缀并在群里回显 `👤 周大成：[文件] …`。修复：`guestAllowed` 对 `isOperator(openId)` 返回 false，管理员（含带 @ 的文本）统一走管理员路径。
+2. **「收到」表情从未生效**（上游第三处缺陷）：`react` 的对象形状 `{"reaction_type":{"emoji_type":…}}` 是对的，但 `EMOJI_SEEN='EYES'` 不是合法键（`231001 reaction type is invalid`）；错误分支的 `THUMBSDOWN` 也不在表里。合法键见官方[表情文案说明](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce)（OK/THUMBSUP/DONE/OnIt/Get/StatusReading/…）；字符串形状 `{"reaction_type":"THUMBSUP"}` 会被拒（`9499 Invalid parameter type in json`）。改为 `EMOJI_SEEN='Get'`、`'ThumbsDown'`；探测留下的 7 个测试表情已用 `tmp/clear-reactions.mjs` 清掉。
+3. **粘贴的截图不是 `image` 消息**：带说明文字的截图是 `post` 富文本（读回 `om_x100b7ff5d75c8ca4b08831a6aae41a0`：`{"title":"","content":[[{"tag":"img","image_key":"img_v3_0217t_9dde28bb-…","width":798,"height":523}],[{"tag":"text","text":"这是个图片","style":[]}]],"content_v2":[…]}`，无 `zh_cn` 包裹），`parseReceiveEvent` 没解析 → 被当不支持类型回提示。修复：`lib/inbound.js` 新增 `parseRichText`（顶层 `content` 与 locale 包裹都认），`post` 有图转 `image`（`imageKeys` 全量 + 说明文字作 `text`），无图转 `text`；`lib/receive-files.js` 按 `imageKeys` 逐张处理（一条最多 9 张，多出的报数）、多图落盘名带序号、附言作为末尾文本块（`[飞书群 · <姓名>] 附言：…`）。
+
+**回归**：`test/rich-text.test.mjs` 6/6、`test/receive-files.test.mjs` 15/15、`send-files` 7/7、`mirror-guest`（新增管理员不走 guest、post 带图免 @、post 纯文本需 @、多图附言流程）、`bot-open-id` 5/5 全过。只读工具：`tmp/read-msg-content.mjs <messageId…>`（原始 content + reactions）、`tmp/reaction-probe-keys.mjs`。
+
+**待办**：重启 DSH 后复测——管理员重发截图（带字/不带字）应无前缀无回显、原消息出现「收到」表情；其他成员（叶晨）发图/文件不 @ 应注入并回显 `👤 叶晨：[图片]`；四节点同步 mirror.27。
 
 ## 9. LAN 集群部署（2026-11-22 完成）
 
