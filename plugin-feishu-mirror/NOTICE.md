@@ -12,7 +12,8 @@
   - `lib/bot.js`：启动/停止镜像路由器；入站消息在 group @ gate 之前交给镜像路由器；**多人协作**——非白名单群成员 @机器人 的消息在管理员白名单闸（`decidePairing`）之前放行给镜像路由器，带发言人姓名注入，不进入管理命令流。
   - `lib/index.js`：构造 `SessionMirror` 并注入 `FeishuBot`；单实例锁按 DSH_HOME 取哈希后缀（同机多实例不互斥）。
   - `cordis.patch.yml`：bundle 名改为 `@local/dsh-feishu-mirror`，insert id `dsh-feishu-mirror`。
-  - 新增 `test/`：`mirror-guest.test.mjs`（多人协作准入真值表与署名注入）、`bot-open-id.test.mjs`（`fetchBotOpenId` 两种响应形状回归）。
+  - 新增 `test/`：`mirror-guest.test.mjs`（多人协作准入真值表与署名注入）、`bot-open-id.test.mjs`（`fetchBotOpenId` 两种响应形状回归）、`send-files.test.mjs`（附件路径边界、分流与上传/发送失败区分）。
   - 卡片改为 schema 1.0（`wide_screen_mode` + markdown），群内有用户消息时用 `reply` 锚定回复；回复按 3500 字符分段。
+  - **附件发送**：新增 `lib/send-files.js`（路径解析/边界/大小校验/图片-文件分流/上传发送编排）、`lib/send-tool.js`（注册 agent 工具 `feishu_send`，按调用会话 `exec.agent.session.id` 找镜像群、按 `header.cwd` 解析路径）；`lib/lark-client.js` 新增 `uploadImage`/`uploadFile`/`sendImage`/`sendFile`；`lib/mirror.js` 新增 `chatIdOf`；`lib/index.js` 在 bot 启动后注册工具、teardown 与启动失败路径释放。
 
 原包 LICENSE 保留在 `LICENSE`（Apache-2.0）。本 fork 的修改同样按 Apache-2.0 发布。

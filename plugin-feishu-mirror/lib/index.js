@@ -31,6 +31,7 @@ import { LarkClient } from "./lark-client.js";
 import { SessionMirror } from "./mirror.js";
 import { runOnboard } from "./onboard.js";
 import { resolveDshHome, StateStore } from "./state-store.js";
+import { registerSendTool } from "./send-tool.js";
 export const name = 'dsh-feishu';
 /** Seams consumed: the agent service that drives sessions, plus the skill
  *  registry that serves the bundled usage/config guide. */
@@ -271,6 +272,9 @@ export function apply(ctx, config = {}) {
     const store = new StateStore(ctx);
     // Arm lifecycle shared by startup and the onboard hot-activation.
     let bot;
+    // Lives exactly as long as the armed bot: registered after the bot starts,
+    // released on teardown so a hot re-arm never leaves two registrations.
+    let disposeSendTool;
     let tornDown = false;
     let lockFd;
     let lockPath;
@@ -380,6 +384,8 @@ export function apply(ctx, config = {}) {
                 });
                 bot = instance;
                 await instance.start();
+                disposeSendTool?.();
+                disposeSendTool = registerSendTool(ctx, { mirror, lark, logger: ctx.logger });
                 armed = true;
                 ctx.logger.info('dsh-feishu: armed (%d operator(s), %s)', operators.size, policy.domain);
                 return { armed: true, detail: operators.size === 0 ? 'armed in pairing mode' : 'armed' };
@@ -387,6 +393,8 @@ export function apply(ctx, config = {}) {
             catch (error) {
                 ctx.logger.error('dsh-feishu: startup failed — plugin dormant: %o', error);
                 bot = undefined;
+                disposeSendTool?.();
+                disposeSendTool = undefined;
                 await instance?.dispose().catch(() => undefined);
                 releaseArmLock();
                 return { armed: false, detail: `启动失败：${oneLineReason(error)}` };
@@ -470,6 +478,8 @@ export function apply(ctx, config = {}) {
         const current = bot;
         bot = undefined;
         armed = false;
+        disposeSendTool?.();
+        disposeSendTool = undefined;
         await current?.dispose().catch(() => undefined);
         releaseArmLock();
     }, 'dsh-feishu: stop bot and release lock');

@@ -34,6 +34,14 @@ export interface LarkGateway {
     replyCard(messageId: string, card: AnyCard): Promise<string | undefined>;
     patchCard(messageId: string, card: AnyCard): Promise<boolean>;
     react(messageId: string, emojiType: string): Promise<void>;
+    /** Upload image bytes as a sendable image; returns the `image_key` (undefined on failure). */
+    uploadImage(bytes: Uint8Array): Promise<string | undefined>;
+    /** Upload file bytes as a downloadable resource; returns the `file_key` (undefined on failure). */
+    uploadFile(bytes: Uint8Array, fileName: string, fileType: string): Promise<string | undefined>;
+    /** Send an image message by `image_key`; returns the new message_id. */
+    sendImage(chatId: string, imageKey: string): Promise<string | undefined>;
+    /** Send a file message by `file_key`; returns the new message_id. */
+    sendFile(chatId: string, fileKey: string): Promise<string | undefined>;
     /** Download one image resource; undefined on failure (best-effort). */
     downloadImage(messageId: string, imageKey: string): Promise<Uint8Array | undefined>;
     /** The bot's own open_id (mention routing); undefined when unresolvable. */
@@ -124,6 +132,14 @@ export declare class LarkClient implements LarkGateway {
     replyCard(messageId: string, card: AnyCard): Promise<string | undefined>;
     patchCard(messageId: string, card: AnyCard): Promise<boolean>;
     react(messageId: string, emojiType: string): Promise<void>;
+    /** Upload image bytes as a sendable image; returns the `image_key` (undefined on failure). */
+    uploadImage(bytes: Uint8Array): Promise<string | undefined>;
+    /** Upload file bytes as a downloadable resource; returns the `file_key` (undefined on failure). */
+    uploadFile(bytes: Uint8Array, fileName: string, fileType: string): Promise<string | undefined>;
+    /** Send an image message by `image_key`; returns the new message_id. */
+    sendImage(chatId: string, imageKey: string): Promise<string | undefined>;
+    /** Send a file message by `file_key`; returns the new message_id. */
+    sendFile(chatId: string, fileKey: string): Promise<string | undefined>;
     downloadImage(messageId: string, imageKey: string): Promise<Uint8Array | undefined>;
     fetchBotOpenId(): Promise<string | undefined>;
 }

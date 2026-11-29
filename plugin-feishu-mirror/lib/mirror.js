@@ -355,6 +355,11 @@ export class SessionMirror {
         }
         return binder;
     }
+    /** The mirror group id of a session, or undefined when the session is not mirrored. */
+    chatIdOf(sessionId) {
+        const chatId = this.store.get().sessionToChat?.[String(sessionId)];
+        return typeof chatId === 'string' && chatId !== '' ? chatId : undefined;
+    }
     async renameGroup(chatId, title) {
         const groupName = buildGroupName(this.config.mirrorGroupPrefix, title, this.config.mirrorInstance);
         const ok = await this.lark.updateChatName(chatId, groupName);

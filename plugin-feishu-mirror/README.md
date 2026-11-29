@@ -11,6 +11,12 @@
 > prefixed with the sender's name (`[飞书群 · <name>]`), and echoed in the group as
 > `👤 <name>: …`. Without a mention nothing is injected, and guests cannot use management
 > commands such as `/stop` or `/resume`.
+>
+> **Attachments** (`feishu_send` tool): the agent can post files it produced into the mirror
+> group of its own session — images (jpg/png/gif/webp/bmp…) as picture messages, anything else
+> (md, html, pdf, zip…) as downloadable attachments. Only files inside the session's working
+> directory are eligible (nothing under `~/.dsh`), up to 10 per call, images ≤ 10 MB and files
+> ≤ 30 MB. Needs the `im:resource` upload scope.
 
 > [English](README.md) | [简体中文](README.zh.md)
 

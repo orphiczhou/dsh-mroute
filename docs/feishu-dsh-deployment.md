@@ -270,7 +270,19 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 镜像群原先和管理私聊一样过管理员白名单闸（`decidePairing`）：不在 `operators` 里的群成员发言被静默丢弃，@机器人也无效。新增 `mirrorGuestMode`（默认 `"mention"`）：非白名单成员在**镜像群内 @机器人**即注入，注入文本带 `[飞书群 · <姓名>]` 前缀，群内回显 `👤 <姓名>：…`；不 @ 不注入，且不进入管理命令流（`/stop`、`/resume` 不可用）。姓名经 `im.chatMembers.get` 解析并按群缓存。详见 [feishu-mirror-multi-user.md](feishu-mirror-multi-user.md)（根因、方案对比、实测证据）。
 
-当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.24`。
+当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.25`。
+
+### 8.2 镜像群附件：`feishu_send` 工具（2026-11-29 冒烟通过）
+
+**背景**：用户问会话能否向镜像群发附件（MD/HTML/图片）。源码与事件扫描证实：助手输出里只有 text/reasoning/tool-call 块，没有附件块（`tmp/scan-content-blocks.mjs` 扫本会话 1901 条 assistant/message，image 块仅出现在用户侧 1 条）——模型生成的图片是磁盘文件 + markdown 路径引用，**被动镜像没有事件源**，所以做成主动工具。
+
+**实现**：`feishu_send { paths }`（≤10 个/次）→ `planSend`（按调用会话 `header.cwd` 解析；只收 cwd 内普通文件，`~/.dsh` 永不；图片 ≤10MB、文件 ≤30MB；拒绝原因逐项返回）→ `sendPlanned`（图片走 `POST /im/v1/images` + `msg_type=image`；文件走 `POST /im/v1/files` + `msg_type=file`）。无镜像群返回 `no-mirror-group`。
+
+**冒烟**（测试群 `oc_534926d3c1d2d4bd825d32a415b15882`，`tmp/smoke-send-files.mjs`）：PNG → `msg_type image` `om_x100b7f8ab11d10a0df7c7b89ead50d6`；hello.md → `msg_type file` `om_x100b7f8ab12feca0dc195137ae203e9`；page.html → `msg_type file` `om_x100b7f8ab122f8a0dd19ad3a160281a`（`tmp/check-msg-types.mjs` 读回核对）。
+
+**坑**：`im/v1/files` 的 `file_type` 只接受枚举 `opus|mp4|pdf|xls|doc|ppt|stream`——传 `md`/`html` 返回 `234001 Invalid request param`（SDK 的窄 TS 联合类型是对的）；非枚举扩展名一律走 `stream`，真实扩展名留在 `file_name`。另：单独 `new sdk.Client({…, disableTokenCache:true})` 调 multipart 上传会报 `99991661 Missing access token`（诊断脚本才会遇到；LarkClient 的正常 client 不受影响）。
+
+**待办**：重启 DSH 后在新会话里让 agent 实调 `feishu_send`（本会话 ESM 已驻留，无法热验证工具注册）；四节点同步 mirror.25 时需确认各 app 已开 `im:resource`。
 
 ## 9. LAN 集群部署（2026-11-22 完成）
 

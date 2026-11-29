@@ -352,6 +352,75 @@ export class LarkClient {
             return undefined;
         }
     }
+    /**
+     * Upload image bytes as a sendable image resource (`image_type=message`).
+     * Returns the `image_key`, or undefined on failure.
+     */
+    async uploadImage(bytes) {
+        try {
+            const response = await requestFeishu(() => this.client.im.image.create({
+                data: { image_type: 'message', image: Buffer.from(bytes) },
+            }), { sleep: this.sleep });
+            return typeof response?.image_key === 'string' ? response.image_key : undefined;
+        }
+        catch (error) {
+            this.onError('upload-image', error);
+            return undefined;
+        }
+    }
+    /**
+     * Upload file bytes as a downloadable resource. `fileType` is the lower-cased
+     * file extension (the API keys the stored type off it). Returns the
+     * `file_key`, or undefined on failure.
+     */
+    async uploadFile(bytes, fileName, fileType) {
+        try {
+            const response = await requestFeishu(() => this.client.im.file.create({
+                data: { file_type: fileType, file_name: fileName, file: Buffer.from(bytes) },
+            }), { sleep: this.sleep });
+            return typeof response?.file_key === 'string' ? response.file_key : undefined;
+        }
+        catch (error) {
+            this.onError('upload-file', error);
+            return undefined;
+        }
+    }
+    /** Send an image message by `image_key`; returns the new message_id (undefined on failure). */
+    async sendImage(chatId, imageKey) {
+        try {
+            const response = await requestFeishu(() => this.client.im.message.create({
+                params: { receive_id_type: 'chat_id' },
+                data: {
+                    receive_id: chatId,
+                    msg_type: 'image',
+                    content: JSON.stringify({ image_key: imageKey }),
+                },
+            }), { sleep: this.sleep });
+            return response?.data?.message_id;
+        }
+        catch (error) {
+            this.onError('send-image', error);
+            return undefined;
+        }
+    }
+    /** Send a file message by `file_key`; returns the new message_id (undefined on failure). */
+    async sendFile(chatId, fileKey) {
+        try {
+            const response = await requestFeishu(() => this.client.im.message.create({
+                params: { receive_id_type: 'chat_id' },
+                data: {
+                    receive_id: chatId,
+                    msg_type: 'file',
+                    content: JSON.stringify({ file_key: fileKey }),
+                },
+            }), { sleep: this.sleep });
+            return response?.data?.message_id;
+        }
+        catch (error) {
+            this.onError('send-file', error);
+            return undefined;
+        }
+    }
     async patchCard(messageId, card) {
         try {
             await requestFeishu(() => this.client.im.message.patch({

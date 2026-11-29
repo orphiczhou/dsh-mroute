@@ -239,7 +239,7 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 | `backgroundPush` | `"off"` | 手机未绑定会话的完成推送（发到最后活跃的聊天）：`off` / `cron`（带 cron 投递或子代理结算通知的回合）/ `all`（所有回合结束）。环境变量覆盖：`DSH_FEISHU_BACKGROUND_PUSH` |
 | `roundButtons` | `"off"` | round 卡底部的快捷按钮：`on` 在进行中卡渲染 ⛔ 停止、在结束卡渲染 ▶️ 继续；`off` 两个都不渲染——停止走 `/stop` 命令（自带确认卡）。环境变量覆盖：`DSH_FEISHU_ROUND_BUTTONS` |
 | `mirrorMode` | `"off"` | `"group"` 为每个新根会话自动建飞书私密群并镜像收发；`"off"` 关闭。**本 fork 新增** |
-| `mirrorGroupPrefix` | `"DSH"` | 镜像群名前缀，最终群名 `<prefix> - <会话标题>`，超过 60 字符截断。**本 fork 新增** |
+| `mirrorGroupPrefix` | `"DSH"` | 镜像群名前缀，最终群名 `<prefix>-<会话标题>`，超过 60 字符截断。**本 fork 新增** |
 | `mirrorGuestMode` | `"mention"` | 镜像群**多人协作**：`"mention"` 允许不在 `operators` 白名单里的群成员在 **@机器人** 时把发言注入会话（注入文本带 `[飞书群 · <姓名>]` 前缀，群内回显 `👤 <姓名>：…`；不 @ 不注入，且不能使用 `/stop` `/resume` 等管理命令）；`"off"` 恢复只有白名单成员可发言。**本 fork 新增** |
 | `appIdRef` / `appSecretRef` | `DSH_FEISHU_APP_ID/SECRET` | credentials ref 名 |
 
@@ -253,6 +253,19 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 - `im:message.group_msg` — 接收群聊中所有消息（免 @）。
 
 权限深链必须带 `&token_type=tenant`，否则页面默认停在「用户身份权限」且复选框为只读态。免审权限点「确认开通权限」后即时生效。
+
+### 镜像群附件：`feishu_send` 工具（本 fork 新增）
+
+插件注册一个 agent 工具 `feishu_send { paths: string[] }`：会话里生成的文件可以直接送进**该会话的镜像群**，群里的人点开即看。
+
+- 分流按扩展名：图片（jpg/jpeg/png/webp/gif/bmp/ico/tif/tiff/heic）发成**图片消息**；其余（md、html、pdf、zip……）发成**文件消息**，收件人看到的文件名保留真实扩展名。
+- 路径：相对路径按**调用会话的工作目录**解析，也接受绝对路径。
+- 边界：只发该工作目录**之内**的普通文件；`~/.dsh` 下（凭据库）永远不发；目录、空文件、不存在、越界各带 `reason` 拒绝，不影响同批其它文件。
+- 上限：每次最多 10 个；图片 ≤ 10 MB，文件 ≤ 30 MB（飞书硬限）。
+- 无镜像群的会话调用返回 `{ ok: false, reason: "no-mirror-group" }`。
+- 返回：`{ ok, sent: [{ path, kind, messageId }], failed: [{ path, reason }], rejected: [{ path, reason }] }`。
+
+所需应用权限：`im:resource`（上传图片/文件到素材库，当前应用已具备；onboard 的六项 IM 权限不含它，新应用需在开放平台补开）。
 
 ## 🧩 内置技能
 
