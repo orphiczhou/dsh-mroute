@@ -2,6 +2,8 @@
 // 用法：node --import ../../tmp/mirror-test-hooks.mjs test/mirror-guest.test.mjs
 //   （宿主注入包 @deepseek-ai/* 与 SessionBinder 由 loader 钩子替换为最小桩）
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SessionMirror } from '../lib/mirror.js';
 
 const ADMIN = 'ou_admin';
@@ -46,12 +48,16 @@ assert.equal(m.mirror.guestAllowed(msg({ mentions: [{ openId: 'ou_other' }] }), 
 assert.equal(m.mirror.guestAllowed(msg(), undefined), false, 'bot id unresolved → denied (tightened)');
 assert.equal(m.mirror.guestAllowed(msg({ chatId: 'oc_not_mirror' }), BOT), false, 'non-mirror group → denied');
 assert.equal(m.mirror.guestAllowed(msg({ chatType: 'p2p' }), BOT), false, 'p2p → denied');
-assert.equal(m.mirror.guestAllowed(msg({ messageType: 'image', text: undefined }), BOT), false, 'image → denied');
+assert.equal(m.mirror.guestAllowed(msg({ messageType: 'image', text: undefined, mentions: [] }), BOT), true, 'image → allowed without @ (attachments cannot mention)');
+assert.equal(m.mirror.guestAllowed(msg({ messageType: 'file', text: undefined, mentions: [] }), undefined), true, 'file → allowed without @ and without a resolved bot id');
+assert.equal(m.mirror.guestAllowed(msg({ messageType: 'image', text: undefined, chatId: 'oc_not_mirror' }), BOT), false, 'image in non-mirror group → denied');
+assert.equal(m.mirror.guestAllowed(msg({ messageType: 'sticker', text: undefined }), BOT), false, 'sticker stays denied');
 assert.equal(m.mirror.isOperator(ADMIN), true);
 assert.equal(m.mirror.isOperator(GUEST), false);
 
 m = makeMirror({ guestMode: 'off' });
 assert.equal(m.mirror.guestAllowed(msg(), BOT), false, 'mirrorGuestMode=off → denied');
+assert.equal(m.mirror.guestAllowed(msg({ messageType: 'image', text: undefined }), BOT), false, 'mirrorGuestMode=off → attachments denied too');
 
 m = makeMirror({ botInAllowlist: false });
 assert.equal(m.mirror.isOperator(ADMIN), true, 'paired operator counts');
@@ -82,5 +88,59 @@ assert.match(m.prompts[0].text, /^\[飞书群 · 成员 uest\] /, 'name lookup f
 // non-mirror chat → not consumed
 m = makeMirror();
 assert.equal(m.mirror.handleInbound(msg({ chatId: 'oc_other' }), { guest: true }), false);
+
+// unsupported type → one notice, consumed
+m = makeMirror();
+assert.equal(m.mirror.handleInbound(msg({ messageType: 'sticker', text: undefined }), { guest: false }), true);
+assert.match(m.sent[0].text, /支持文本、图片和文件消息/);
+assert.equal(m.prompts.length, 0);
+
+// --- inbound attachments (guest image, operator file) ----------------------
+const PNG = Uint8Array.from(Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
+const MARKDOWN = Uint8Array.from(Buffer.from('# hi\n', 'utf8'));
+async function attachmentMirror({ guest }) {
+    const x = makeMirror();
+    const queued = [];
+    const reacted = [];
+    const saved = [];
+    const cwd = join(tmpdir(), `mirror-attach-${process.pid}`);
+    x.mirror.ctx = { get: (name) => (name === 'attachments' ? { saveImage: async (i) => { saved.push(i); return { id: 'att_img' }; } } : undefined) };
+    x.mirror.binders.set('session-1', {
+        bind: async () => ({ agent: { followup: (u) => queued.push(u), session: { header: { cwd } } } }),
+    });
+    x.mirror.lark.downloadResource = async (messageId, key, type) => (type === 'image' ? PNG : MARKDOWN);
+    x.mirror.lark.react = async (messageId, emoji) => { reacted.push({ messageId, emoji }); return true; };
+    const consumed = x.mirror.handleInbound(msg({
+        messageType: guest ? 'image' : 'file', text: undefined, mentions: [], messageId: 'om_att',
+        ...(guest ? { imageKey: 'img_v3_x' } : { fileKey: 'file_v3_y', fileName: 'notes.md' }),
+        openId: guest ? GUEST : ADMIN,
+    }), { guest });
+    await new Promise((r) => setTimeout(r, 40));
+    return { ...x, queued, reacted, saved, consumed };
+}
+let a = await attachmentMirror({ guest: true });
+assert.equal(a.consumed, true);
+assert.equal(a.sent[0].text, '👤 叶晨：[图片]', 'group sees who sent the image');
+assert.match(a.queued[0].content[0].text, /^\[飞书群 · 叶晨\] 发来一张图片（见附图，70 B）。$/, 'model is told the sender');
+assert.deepEqual(a.queued[0].content[1], { type: 'image', attachment: { id: 'att_img' } }, 'image goes through the attachment service as an image block');
+assert.equal(a.queued[0].source.surface, 'feishu', 'injected message is marked as feishu-sourced (no re-echo)');
+assert.equal(a.saved[0].mediaType, 'image/png');
+assert.deepEqual(a.reacted, [{ messageId: 'om_att', emoji: 'EYES' }], 'eyes reaction marks the attachment as taken up');
+assert.equal(a.mirror.lastUserMessage.get(CHAT), 'om_att', 'attachment message becomes the reply anchor');
+
+a = await attachmentMirror({ guest: false });
+assert.equal(a.sent.length, 0, 'operator attachments are not re-echoed');
+assert.match(a.queued[0].content[0].text, /发来文件 notes\.md（5 B），已保存到：.*feishu-inbound.*notes\.md$/, 'file lands under the session cwd');
+assert.equal(a.queued[0].content.length, 1, 'no file block without a verbatim file store');
+
+// download failure → the group is told, nothing is queued
+a = await attachmentMirror({ guest: true });
+a.mirror.lark.downloadResource = async () => undefined;
+const before = a.queued.length;
+a.mirror.handleInbound(msg({ messageType: 'image', text: undefined, mentions: [], imageKey: 'img_v3_z', messageId: 'om_bad' }), { guest: true });
+await new Promise((r) => setTimeout(r, 40));
+assert.equal(a.queued.length, before);
+assert.match(a.sent.at(-1).text, /附件未进入会话：下载失败/);
 
 console.log('mirror-guest: all assertions passed');

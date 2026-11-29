@@ -17,6 +17,14 @@
 > (md, html, pdf, zip…) as downloadable attachments. Only files inside the session's working
 > directory are eligible (nothing under `~/.dsh`), up to 10 per call, images ≤ 10 MB and files
 > ≤ 30 MB. Needs the `im:resource` upload scope.
+>
+> **Inbound attachments**: images and files sent in a mirror group enter the mapped session.
+> An image goes through the host attachment service as an inline image block (saved under
+> `<session cwd>/feishu-inbound/` when that service is unavailable); a file is saved as
+> `<session cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-<name>` so the agent's tools can read it.
+> Operators' attachments are taken as-is; other members' attachments are admitted **without an
+> @-mention** (an attachment cannot carry one), attributed `[飞书群 · <name>]` and echoed as
+> `👤 <name>: [文件] …`. Images ≤ 10 MB, files ≤ 30 MB; a failed download is reported in the group.
 
 > [English](README.md) | [简体中文](README.zh.md)
 

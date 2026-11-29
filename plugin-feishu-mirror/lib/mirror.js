@@ -14,9 +14,14 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { SessionBinder } from './binder.js';
+import { EMOJI_SEEN } from './lark-client.js';
+import { INBOUND_FAILURE_TEXT, receiveAttachment } from './receive-files.js';
 import { textOfContent, truncateBody } from './text.js';
 
 const MAX_GROUP_NAME = 60;
+/** Message types the mirror turns into session input without a text body. */
+const ATTACHMENT_TYPES = new Set(['image', 'file']);
+const UNSUPPORTED_NOTICE = '本群是 DSH 会话镜像，支持文本、图片和文件消息。';
 /**
  * Body budget per card. Feishu rejects card bodies over ~30KB (230025) and a
  * 1.0 card with CJK markdown is ~3 bytes per character, so 3500 characters —
@@ -121,7 +126,7 @@ function welcomeCard(groupName, sessionId) {
         },
         elements: [{
             tag: 'markdown',
-            content: `已绑定 DSH 会话 \`${sessionId.slice(0, 8)}\`。\n管理员直接发言即可继续该会话；其他成员请 **@机器人** 发言。不需要 /resume。`,
+            content: `已绑定 DSH 会话 \`${sessionId.slice(0, 8)}\`。\n管理员直接发言即可继续该会话；其他成员请 **@机器人** 发言（图片、文件直接发送即可）。不需要 /resume。`,
         }],
     };
 }
@@ -242,15 +247,18 @@ export class SessionMirror {
      * Gate for a NON-operator speaking in a mirror group. `mention` mode lets
      * any group member in when they @-mention the bot; the bot id must be
      * resolved, otherwise an @ aimed at someone else could drive the session.
+     * Images and files cannot carry an @, so they are admitted on their own.
      */
     guestAllowed(message, botOpenId) {
         if (this.config.mirrorGuestMode !== 'mention')
             return false;
         if (message.chatType !== 'group')
             return false;
-        if (message.messageType !== 'text')
-            return false;
         if (this.store.get().chatBindings?.[message.chatId] === undefined)
+            return false;
+        if (ATTACHMENT_TYPES.has(message.messageType))
+            return true;
+        if (message.messageType !== 'text')
             return false;
         if (typeof botOpenId !== 'string' || botOpenId === '')
             return false;
@@ -266,12 +274,18 @@ export class SessionMirror {
         const sessionId = binding?.sessionId;
         if (typeof sessionId !== 'string' || sessionId === '')
             return false;
-        if (message.messageType !== 'text' || typeof message.text !== 'string' || message.text.trim() === '') {
-            void this.lark.sendText(message.chatId, '本群是 DSH 会话镜像，目前只支持文本消息。');
-            return true;
-        }
         if (typeof message.messageId === 'string' && message.messageId !== '')
             this.lastUserMessage.set(message.chatId, message.messageId);
+        if (ATTACHMENT_TYPES.has(message.messageType)) {
+            void this.receiveAttachment(message, sessionId, { guest: options.guest === true }).catch((error) => {
+                this.logger?.warn('dsh-feishu: mirror attachment failed: %o', error);
+            });
+            return true;
+        }
+        if (message.messageType !== 'text' || typeof message.text !== 'string' || message.text.trim() === '') {
+            void this.lark.sendText(message.chatId, UNSUPPORTED_NOTICE);
+            return true;
+        }
         const text = message.text.trim();
         const guest = options.guest === true;
         void (async () => {
@@ -291,6 +305,41 @@ export class SessionMirror {
             await this.lark.sendText(message.chatId, `会话注入失败：${error instanceof Error ? error.message : String(error)}`);
         });
         return true;
+    }
+    /**
+     * Download an image / file the group sent and feed it to the session: the
+     * image goes through the host attachment service (inline for the model,
+     * saved on disk when that is unavailable), files are saved under the
+     * session's working directory. The group is told when something failed.
+     */
+    async receiveAttachment(message, sessionId, { guest }) {
+        let speaker;
+        if (guest) {
+            const name = await this.displayName(message.chatId, message.openId);
+            speaker = `[飞书群 · ${name}]`;
+            const label = message.messageType === 'image' ? '[图片]' : `[文件] ${message.fileName ?? ''}`.trim();
+            await this.lark.sendText(message.chatId, `👤 ${name}：${label}`).catch(() => undefined);
+        }
+        const bound = await this.binderFor(sessionId).bind(sessionId);
+        const agent = bound.agent;
+        if (agent === undefined || typeof agent.followup !== 'function') {
+            await this.lark.sendText(message.chatId, `附件未进入会话：会话 ${SessionId(sessionId)} 没有可用的 agent`).catch(() => undefined);
+            return;
+        }
+        const outcome = await receiveAttachment({
+            lark: this.lark,
+            attachments: this.ctx.get('attachments'),
+            message: { ...message, cwd: agent.session?.header?.cwd },
+            speaker,
+        });
+        if (!outcome.ok) {
+            const reason = INBOUND_FAILURE_TEXT[outcome.reason] ?? '附件接收失败';
+            await this.lark.sendText(message.chatId, `附件未进入会话：${reason}`).catch(() => undefined);
+            return;
+        }
+        this.promptContent(message.chatId, sessionId, outcome.blocks, agent);
+        if (typeof message.messageId === 'string' && message.messageId !== '')
+            await this.lark.react(message.messageId, EMOJI_SEEN).catch(() => undefined);
     }
     async onSessionCreated(session) {
         if (this.disposed || this.config.mirrorMode !== 'group')
@@ -386,13 +435,15 @@ export class SessionMirror {
         }
     }
     async prompt(chatId, sessionId, text) {
-        const binder = this.binderFor(sessionId);
-        const bound = await binder.bind(sessionId);
-        const agent = bound.agent;
+        const bound = await this.binderFor(sessionId).bind(sessionId);
+        this.promptContent(chatId, sessionId, [{ type: 'text', text }], bound.agent);
+    }
+    /** Queue ready-made user-message content (text and/or attachment blocks) on a bound session's agent. */
+    promptContent(chatId, sessionId, content, agent) {
         if (agent === undefined || typeof agent.followup !== 'function')
             throw new Error(`会话 ${SessionId(sessionId)} 没有可用的 agent`);
         agent.followup(createUserMessage({
-            content: [{ type: 'text', text }],
+            content,
             source: { kind: 'user', surface: 'feishu' },
         }));
     }

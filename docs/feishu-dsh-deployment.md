@@ -270,7 +270,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 镜像群原先和管理私聊一样过管理员白名单闸（`decidePairing`）：不在 `operators` 里的群成员发言被静默丢弃，@机器人也无效。新增 `mirrorGuestMode`（默认 `"mention"`）：非白名单成员在**镜像群内 @机器人**即注入，注入文本带 `[飞书群 · <姓名>]` 前缀，群内回显 `👤 <姓名>：…`；不 @ 不注入，且不进入管理命令流（`/stop`、`/resume` 不可用）。姓名经 `im.chatMembers.get` 解析并按群缓存。详见 [feishu-mirror-multi-user.md](feishu-mirror-multi-user.md)（根因、方案对比、实测证据）。
 
-当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.25`。
+当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.26`。
 
 ### 8.2 镜像群附件：`feishu_send` 工具（2026-11-29 冒烟通过）
 
@@ -283,6 +283,22 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 **坑**：`im/v1/files` 的 `file_type` 只接受枚举 `opus|mp4|pdf|xls|doc|ppt|stream`——传 `md`/`html` 返回 `234001 Invalid request param`（SDK 的窄 TS 联合类型是对的）；非枚举扩展名一律走 `stream`，真实扩展名留在 `file_name`。另：单独 `new sdk.Client({…, disableTokenCache:true})` 调 multipart 上传会报 `99991661 Missing access token`（诊断脚本才会遇到；LarkClient 的正常 client 不受影响）。
 
 **待办**：重启 DSH 后在新会话里让 agent 实调 `feishu_send`（本会话 ESM 已驻留，无法热验证工具注册）；四节点同步 mirror.25 时需确认各 app 已开 `im:resource`。
+
+### 8.3 镜像群入站附件（2026-11-29 实现并冒烟，待重启实测）
+
+**背景**：用户反馈「群里人发的附件，也没有传送到 DSH 这边」。源码：`guestAllowed` 只放行 `text`，非管理员发图直接被白名单闸丢弃；`parseReceiveEvent` 不解析 `file` 消息；`mirror.handleInbound` 对非文本一律回「目前只支持文本消息」；上游的 `handleImage` 只服务管理私聊的绑定会话。
+
+**实现**：
+- `lib/inbound.js` 解析 `file` 消息的 `file_key` / `file_name`（文件名去路径与非法字符）。
+- `lib/lark-client.js` 新增 `downloadResource(messageId, key, 'image'|'file')`（`im.messageResource.get`），`downloadImage` 成为其别名。
+- 新增 `lib/receive-files.js`：图片下载后嗅探格式，经宿主附件服务 `attachments.saveImage` 成图像块（与管理私聊发图同一条路），无服务/准入被拒时落盘到 `<会话 cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-feishu-image.<ext>`；文件落盘到 `<会话 cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-<原文件名>`，宿主支持原样存附件时另附文件块；无 cwd 落 `%TEMP%/dsh-feishu-inbound`；上限图片 10MB / 文件 30MB；失败原因映射为群内中文提示。
+- `lib/mirror.js`：`guestAllowed` 对 `image`/`file` 免 @ 放行（附件带不了 @；`mirrorGuestMode: "off"` 仍拒）；`handleInbound` 把附件交给 `receiveAttachment`——其他成员先回显 `👤 <姓名>：[图片]` / `[文件] <名>`，注入文本带 `[飞书群 · <姓名>]` 署名；管理员原样注入；成功给原消息加 👀；失败回「附件未进入会话：<原因>」。附件消息同时成为回复锚点。
+
+**上游第二个缺陷（顺带修复）**：`bridgeSdkLogger` 对非字符串日志参数直接 `JSON.stringify`；SDK 在资源下载返回非 JSON 响应时以 warn 级打出原始响应对象（含 TLSSocket/Agent 循环引用），`JSON.stringify` 抛 `Converting circular structure to JSON`，导致**下载请求本身 reject**——上游管理私聊的收图路径同样中招。改为循环安全、按构造器名短路流/套接字对象、截长 2000 字符的描述。修复后 `tmp/diag-resource-get.mjs`：`getReadableStream` 取到 91 字节。
+
+**冒烟**（`tmp/smoke-inbound-download.mjs`，真实 API、不发消息，用 bot 自己先前发到测试群的消息资源）：PNG `img_v3_0217t_91d477f1-…` → 70 B、嗅探为 `image/png`、落盘 `feishu-image.png`；hello.md `file_v3_0017t_3603b14d-…` → 91 B、落盘 `20261129-192552-hello.md`。单测 `test/receive-files.test.mjs` 10/10、`mirror-guest.test.mjs`（含附件流程）全过。
+
+**待办**：重启 DSH 后由群成员在镜像群发一张图、一个文件，核对会话收到图像块/文件路径、群内 `👤 <姓名>：[图片]`、👀 表情；与 `feishu_send` 一起实测。
 
 ## 9. LAN 集群部署（2026-11-22 完成）
 

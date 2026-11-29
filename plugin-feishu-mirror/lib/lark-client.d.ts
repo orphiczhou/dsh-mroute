@@ -141,6 +141,7 @@ export declare class LarkClient implements LarkGateway {
     /** Send a file message by `file_key`; returns the new message_id. */
     sendFile(chatId: string, fileKey: string): Promise<string | undefined>;
     downloadImage(messageId: string, imageKey: string): Promise<Uint8Array | undefined>;
+    downloadResource(messageId: string, key: string, type: 'image' | 'file'): Promise<Uint8Array | undefined>;
     fetchBotOpenId(): Promise<string | undefined>;
 }
 /** Emoji keys used by the bot (Feishu reaction API emoji_type values). */

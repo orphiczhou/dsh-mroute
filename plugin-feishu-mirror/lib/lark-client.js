@@ -32,9 +32,37 @@ export function bridgeSdkLogger(sink) {
     // `warn(msg)` arrives here as `warn(['no x handler'])` — flatten that array
     // layer first or every string gets a JSON `["…"]` wrapper and pattern
     // matching against the plain text never fires.
-    const flatten = (...msg) => msg.flat()
-        .map(item => (typeof item === 'string' ? item : JSON.stringify(item)))
-        .join(' ');
+    //
+    // Non-string arguments can be HTTP machinery (the SDK warns with the raw
+    // response when a resource download is not JSON): a socket graph is
+    // circular and enormous, so describe objects with a circular-safe,
+    // length-capped stringify instead of `JSON.stringify` — which THROWS on
+    // those and would fail the request the log line was merely about.
+    const describe = (item) => {
+        if (typeof item === 'string')
+            return item;
+        if (item instanceof Error)
+            return `${item.name}: ${item.message}`;
+        const ctor = typeof item?.constructor?.name === 'string' ? item.constructor.name : '';
+        if (typeof item?.pipe === 'function' || /Socket|IncomingMessage|ClientRequest|Agent|Readable|Writable/.test(ctor))
+            return `[${ctor}]`;
+        const seen = new WeakSet();
+        try {
+            const text = JSON.stringify(item, (key, value) => {
+                if (typeof value !== 'object' || value === null)
+                    return value;
+                if (seen.has(value))
+                    return '[Circular]';
+                seen.add(value);
+                return value;
+            });
+            return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
+        }
+        catch {
+            return String(item);
+        }
+    };
+    const flatten = (...msg) => msg.flat().map(describe).join(' ');
     return {
         error: (...msg) => { sink('error', flatten(...msg)); },
         warn: (...msg) => {
@@ -445,11 +473,12 @@ export class LarkClient {
             // Reactions are a low-noise extra channel; never report their failure.
         }
     }
-    async downloadImage(messageId, imageKey) {
+    /** Raw bytes of one message resource: `image` or `file` keyed off the message type. */
+    async downloadResource(messageId, key, type) {
         try {
             const response = await requestFeishu(() => this.client.im.messageResource.get({
-                params: { type: 'image' },
-                path: { message_id: messageId, file_key: imageKey },
+                params: { type },
+                path: { message_id: messageId, file_key: key },
             }), { sleep: this.sleep });
             const stream = response?.getReadableStream?.();
             if (stream === undefined)
@@ -461,9 +490,12 @@ export class LarkClient {
             return new Uint8Array(Buffer.concat(chunks));
         }
         catch (error) {
-            this.onError('download-image', error);
+            this.onError(`download-${type}`, error);
             return undefined;
         }
+    }
+    async downloadImage(messageId, imageKey) {
+        return this.downloadResource(messageId, imageKey, 'image');
     }
     async fetchBotOpenId() {
         try {

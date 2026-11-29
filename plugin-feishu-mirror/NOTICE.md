@@ -16,4 +16,7 @@
   - 卡片改为 schema 1.0（`wide_screen_mode` + markdown），群内有用户消息时用 `reply` 锚定回复；回复按 3500 字符分段。
   - **附件发送**：新增 `lib/send-files.js`（路径解析/边界/大小校验/图片-文件分流/上传发送编排）、`lib/send-tool.js`（注册 agent 工具 `feishu_send`，按调用会话 `exec.agent.session.id` 找镜像群、按 `header.cwd` 解析路径）；`lib/lark-client.js` 新增 `uploadImage`/`uploadFile`/`sendImage`/`sendFile`；`lib/mirror.js` 新增 `chatIdOf`；`lib/index.js` 在 bot 启动后注册工具、teardown 与启动失败路径释放。
 
+   - **入站附件**：新增 `lib/receive-files.js`（图片经宿主附件服务成图像块，无服务时落盘降级；文件落盘到会话 cwd 的 `feishu-inbound/` 并可选附文件块；大小上限与失败原因）；`lib/inbound.js` 解析 `file` 消息的 `file_key` / `file_name`；`lib/lark-client.js` 新增 `downloadResource`（`downloadImage` 改为其别名）；`lib/mirror.js` 的 `guestAllowed` 对图片/文件免 @ 放行，`handleInbound` 把附件交给 `receiveAttachment`（署名注入、群内回显、👀 表情、失败提示），新增 `promptContent`；新增 `test/receive-files.test.mjs`。
+   - **上游缺陷修复（日志桥）**：`bridgeSdkLogger` 对非字符串日志参数用 `JSON.stringify`，而 SDK 在资源下载得到非 JSON 响应时会以 warn 级打出含 TLSSocket 的原始响应对象，`JSON.stringify` 抛 `Converting circular structure to JSON`，使**资源下载请求本身失败**（上游私聊收图路径同样受影响）。改为循环安全、截长的对象描述。
+
 原包 LICENSE 保留在 `LICENSE`（Apache-2.0）。本 fork 的修改同样按 Apache-2.0 发布。

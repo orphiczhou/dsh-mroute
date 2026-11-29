@@ -4,6 +4,7 @@
  * Kept dependency-free (structurally typed against the SDK's payload) so the
  * parsing table is unit-testable without a Lark connection.
  */
+import { basename } from 'node:path';
 /** The open_id of one SDK mention entry; undefined for malformed entries. */
 function mentionOpenIdOf(entry) {
     if (entry === null || typeof entry !== 'object')
@@ -51,6 +52,8 @@ export function parseReceiveEvent(payload) {
     }
     let text;
     let imageKey;
+    let fileKey;
+    let fileName;
     if (messageType === 'text') {
         // Text message content is a JSON envelope: {"text":"..."} — degrade to
         // raw string when the envelope is not JSON (defensive; SDK sends JSON).
@@ -87,6 +90,22 @@ export function parseReceiveEvent(payload) {
             // no usable key — the caller treats it as an unsupported message
         }
     }
+    else if (messageType === 'file') {
+        // File content: {"file_key":"…","file_name":"…"} — the name is what the
+        // sender sees; it becomes the on-disk name, so strip anything path-like.
+        try {
+            const parsed = JSON.parse(message?.content ?? '');
+            const key = parsed.file_key;
+            if (typeof key === 'string' && key !== '')
+                fileKey = key;
+            const name = parsed.file_name;
+            if (typeof name === 'string' && name !== '')
+                fileName = basename(name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '').trim() || undefined;
+        }
+        catch {
+            // no usable key — the caller treats it as an unsupported message
+        }
+    }
     return {
         openId,
         chatId,
@@ -95,6 +114,8 @@ export function parseReceiveEvent(payload) {
         messageType,
         text,
         imageKey,
+        fileKey,
+        fileName,
         mentions,
     };
 }

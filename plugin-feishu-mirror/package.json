@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-feishu-mirror",
-  "version": "0.19.0-mirror.25",
+  "version": "0.19.0-mirror.26",
   "description": "dsh-feishu fork with per-root-session Feishu private group mirror",
   "type": "module",
   "main": "lib/index.js",
