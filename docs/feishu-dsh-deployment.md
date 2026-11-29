@@ -286,7 +286,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 **待办**：四节点同步 mirror.27 时需确认各 app 已开 `im:resource`。
 
-### 8.3 镜像群入站附件（2026-11-29 实现并冒烟；mirror.26 实测文件通过，mirror.27 修两处缺陷待复测图片）
+### 8.3 镜像群入站附件（2026-11-29 实现并冒烟；mirror.26 实测文件通过，mirror.27 修三处缺陷后实测通过）
 
 **背景**：用户反馈「群里人发的附件，也没有传送到 DSH 这边」。源码：`guestAllowed` 只放行 `text`，非管理员发图直接被白名单闸丢弃；`parseReceiveEvent` 不解析 `file` 消息；`mirror.handleInbound` 对非文本一律回「目前只支持文本消息」；上游的 `handleImage` 只服务管理私聊的绑定会话。
 
@@ -308,7 +308,9 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 **回归**：`test/rich-text.test.mjs` 6/6、`test/receive-files.test.mjs` 15/15、`send-files` 7/7、`mirror-guest`（新增管理员不走 guest、post 带图免 @、post 纯文本需 @、多图附言流程）、`bot-open-id` 5/5 全过。只读工具：`tmp/read-msg-content.mjs <messageId…>`（原始 content + reactions）、`tmp/reaction-probe-keys.mjs`。
 
-**待办**：重启 DSH 后复测——管理员重发截图（带字/不带字）应无前缀无回显、原消息出现「收到」表情；其他成员（叶晨）发图/文件不 @ 应注入并回显 `👤 叶晨：[图片]`；四节点同步 mirror.27。
+**实测通过（mirror.27，2026-11-29 20:54 重启后，管理员路径）**：20:56:27 带说明的截图 `om_x100b7ff64176f4a0b0b900faf5d95bc`（`post`，1 图 732×714 + 文字「带文字的图片。」）→ 会话收到 `发来一张图片（见附图，222.6 KB）。` + 图像块（模型直接读到了截图内容）+ `附言：带文字的图片。`，无署名前缀、群里无回显；20:56:43 文件 `om_x100b7ff65e7774a8ce1c9cdb3dd03da`（`nano-banana-40f2abbb.jpg`，1.1 MB，以文件形式发送）→ 落盘 `feishu-inbound\20261129-205644-nano-banana-40f2abbb.jpg` + 宿主文件块；两条原消息上均读到 `Get` 表情（`tmp/read-msg-content.mjs`）。
+
+**待办**：其他成员（叶晨）不 @ 发图/文件的实测；四节点同步 mirror.27。
 
 ## 9. LAN 集群部署（2026-11-22 完成）
 
