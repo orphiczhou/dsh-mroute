@@ -20,13 +20,19 @@
 >
 > **Inbound attachments**: images and files sent in a mirror group enter the mapped session.
 > An image goes through the host attachment service as an inline image block (saved under
-> `<session cwd>/feishu-inbound/` when that service is unavailable); a file is saved as
-> `<session cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-<name>` so the agent's tools can read it.
+> the inbound area when that service is unavailable); a file is saved as
+> `<inboundDir>/<session id prefix>/<yyyyMMdd-HHmmss>-<name>` so the agent's tools can read
+> it. `inboundDir` (default `<DSH home>/feishu-inbound`) is a dedicated area outside every
+> project — received files never land in a code repository.
 > A screenshot pasted into the composer (rich text) counts as an image message too: every
 > inline image becomes a block, the typed words are appended as a caption. Operators'
 > attachments are taken as-is; other members' attachments are admitted **without a
 > @-mention** (an attachment cannot carry one), attributed `[飞书群 · <name>]` and echoed as
 > `👤 <name>: [文件] …`. Images ≤ 10 MB, files ≤ 30 MB; a failed download is reported in the group.
+>
+> **Talking to people**: an operator message that @-mentions a colleague and not the bot
+> is for that person — it stays in the group, is not injected and gets no reply card.
+> Mention the bot as well when the AI should take part.
 >
 > **Hand-added groups** (`groupChats: "on"` in the bundled config): a group the bot was added to
 > by hand gets a session of its own — minted by the first message that would be taken up

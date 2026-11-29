@@ -372,6 +372,10 @@ export function apply(ctx, config = {}) {
                     lark,
                     store,
                     allowlist: operators,
+                    // Files received from groups are kept outside every project:
+                    // a dedicated area under the DSH home unless the profile
+                    // points elsewhere (config inboundDir).
+                    inboundRoot: policy.inboundDir !== '' ? policy.inboundDir : join(resolveDshHome(ctx), 'feishu-inbound'),
                 });
                 instance = new FeishuBot({
                     ctx,

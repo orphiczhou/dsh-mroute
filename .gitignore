@@ -41,5 +41,8 @@ plugin-orb-quota/packages/voice/prebuilds/
 # 机器特定状态
 .acl-recovery/
 
+# 飞书群收到的附件（mirror.30 起默认落在 DSH home 的 feishu-inbound/，这里只作兜底）
+feishu-inbound/
+
 # 审计/自测输出
 plugin-mroute/devtools/out/

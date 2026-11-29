@@ -1,6 +1,7 @@
 // 纯逻辑单测：镜像群入站附件（图片走私聊同款附件服务，文件落盘到会话 cwd）。不连飞书、不连 DSH。
 // 用法：node --test test/receive-files.test.mjs
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import {
     MAX_INBOUND_IMAGE_BYTES,
     MAX_INBOUND_IMAGES,
     describeImages,
+    inboundDir,
     inboundPath,
     inboundStamp,
     parseFileContent,
@@ -149,6 +151,38 @@ test('file is saved under the session cwd with a stamped name, plus a file block
     }
     finally {
         await rm(cwd, { recursive: true, force: true });
+    }
+});
+
+test('a dedicated inbound area (message.inboundDir) wins over the session cwd', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'feishu-inbound-cwd-'));
+    const area = await mkdtemp(join(tmpdir(), 'feishu-inbound-area-'));
+    try {
+        const file = await receiveAttachment({
+            lark: larkReturning(Uint8Array.from(Buffer.from('# hello\n', 'utf8'))), attachments: undefined, speaker: '',
+            message: { messageId: 'om_4', messageType: 'file', fileKey: 'file_v3_9', fileName: 'notes.md', cwd, inboundDir: area },
+            date: new Date(2026, 10, 29, 19, 18, 0),
+        });
+        assert.equal(file.ok, true);
+        assert.equal(file.savedPath, join(area, '20261129-191800-notes.md'), 'the file lands in the dedicated area');
+        assert.equal(await readFile(file.savedPath, 'utf8'), '# hello\n');
+        assert.ok(!file.savedPath.startsWith(cwd), 'nothing is written into the session directory');
+        // an on-disk image copy follows the same rule
+        const image = await receiveAttachment({
+            lark: larkReturning(PNG), attachments: undefined, speaker: '',
+            message: { messageId: 'om_5', messageType: 'image', imageKey: KEY, cwd, inboundDir: area },
+        });
+        assert.equal(image.ok, true);
+        assert.ok(image.savedPath.startsWith(area) && image.savedPath.endsWith('-feishu-image.png'), image.savedPath);
+        assert.ok(!existsSync(join(cwd, 'feishu-inbound')), 'the cwd fallback folder is not even created');
+        assert.equal(inboundDir(cwd, area), area);
+        assert.equal(inboundDir(cwd), join(cwd, 'feishu-inbound'), 'no area → the pre-mirror.30 behaviour');
+        assert.equal(inboundDir(undefined, area), area, 'the area also serves sessions without a cwd');
+        assert.equal(inboundDir(undefined), join(tmpdir(), 'dsh-feishu-inbound'));
+    }
+    finally {
+        await rm(cwd, { recursive: true, force: true });
+        await rm(area, { recursive: true, force: true });
     }
 });
 

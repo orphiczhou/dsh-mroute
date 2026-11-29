@@ -85,6 +85,37 @@ await new Promise((r) => setTimeout(r, 20));
 assert.equal(m.prompts[0].text, '请问废纸回收系统有哪些？', 'operator text stays verbatim');
 assert.equal(m.sent.length, 0, 'operator speech is not re-echoed by the mirror');
 
+// operator @-mentions a colleague → the message is for that person, not for the session
+m = makeMirror();
+m.mirror.botId = BOT;
+assert.equal(m.mirror.handleInbound(msg({ openId: ADMIN, text: '叶工，请对AI的工作做评价。', mentions: [{ openId: GUEST }] }), { guest: false }), true);
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(m.prompts.length, 0, 'operator @colleague is not injected');
+assert.equal(m.sent.length, 0, 'and the group is not told anything');
+assert.equal(m.mirror.lastUserMessage.has(CHAT), false, 'such a message is not a reply anchor either');
+assert.equal(m.mirror.handleInbound(msg({ openId: ADMIN, text: '叶工你看，请解释', mentions: [{ openId: GUEST }, { openId: BOT }] }), { guest: false }), true);
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(m.prompts.length, 1, 'operator @bot alongside a colleague is still for the session');
+m = makeMirror(); // bot id not resolved yet
+assert.equal(m.mirror.handleInbound(msg({ openId: ADMIN, text: '叶工，请评价。', mentions: [{ openId: GUEST }] }), { guest: false }), true);
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(m.prompts.length, 1, 'an unresolved bot id never skips a message');
+// start() resolves the bot id once
+m = makeMirror();
+m.mirror.ctx = { on: () => () => {} };
+m.mirror.store.ready = async () => {};
+m.mirror.lark.fetchBotOpenId = async () => BOT;
+await m.mirror.start();
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(m.mirror.botId, BOT, 'the bot id comes from the lark client');
+m = makeMirror();
+m.mirror.ctx = { on: () => () => {} };
+m.mirror.store.ready = async () => {};
+m.mirror.lark.fetchBotOpenId = async () => { throw new Error('offline'); };
+await m.mirror.start();
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(m.mirror.botId, undefined, 'a failed lookup leaves the bot id unresolved');
+
 // unknown member → id fragment, still injected
 m = makeMirror();
 m.mirror.lark.listChatMembers = async () => [];
@@ -151,6 +182,18 @@ a = await attachmentMirror({ guest: false });
 assert.equal(a.sent.length, 0, 'operator attachments are not re-echoed');
 assert.match(a.queued[0].content[0].text, /发来文件 notes\.md（5 B），已保存到：.*feishu-inbound.*notes\.md$/, 'file lands under the session cwd');
 assert.equal(a.queued[0].content.length, 1, 'no file block without a verbatim file store');
+
+// a configured dedicated area keeps received files out of the session's project
+a = await attachmentMirror({ guest: false });
+a.mirror.inboundRoot = join(tmpdir(), `mirror-inbound-root-${process.pid}`);
+a.mirror.handleInbound(msg({ messageType: 'file', text: undefined, mentions: [], fileKey: 'file_v3_z', fileName: 'plan.md', messageId: 'om_file2' }), { guest: false });
+await new Promise((r) => setTimeout(r, 40));
+const told = a.queued.at(-1).content[0].text;
+assert.ok(told.includes(join(a.mirror.inboundRoot, '1')), `path is under the dedicated area, one folder per session: ${told}`);
+assert.ok(!told.includes('mirror-attach-'), 'path is not under the session cwd');
+assert.equal(a.mirror.inboundDirFor('session-1'), join(a.mirror.inboundRoot, '1'));
+a.mirror.inboundRoot = '';
+assert.equal(a.mirror.inboundDirFor('session-1'), undefined, 'without an area the cwd fallback applies');
 
 // download failure → the group is told, nothing is queued
 a = await attachmentMirror({ guest: true });

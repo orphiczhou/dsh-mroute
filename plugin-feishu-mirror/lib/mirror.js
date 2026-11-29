@@ -14,7 +14,13 @@
  * Groups the bot was added to by hand are routed the same way (config
  * `groupChats`): the first message that counts mints a session of the group's
  * own, so such a group never drives the management-DM session either.
+ *
+ * A group is also where people talk to each other: an operator message that
+ * @-mentions a colleague (and not the bot) stays in the group. Files the group
+ * sends are stored outside any project, in a dedicated area (config
+ * `inboundDir`, default `<DSH home>/feishu-inbound/<session>/`).
  */
+import { join } from 'node:path';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { SessionBinder } from './binder.js';
@@ -167,12 +173,17 @@ export class SessionMirror {
     disposers = [];
     disposed = false;
     startedAt = 0;
+    /** The bot's own open_id, resolved once at start; `undefined` until then. */
+    botId = undefined;
+    /** Root of the dedicated area for files received from groups; '' = inside the session cwd. */
+    inboundRoot = '';
     constructor(deps) {
         this.ctx = deps.ctx;
         this.config = deps.config;
         this.lark = deps.lark;
         this.store = deps.store;
         this.allowlist = deps.allowlist;
+        this.inboundRoot = typeof deps.inboundRoot === 'string' ? deps.inboundRoot : '';
     }
     get logger() {
         return this.ctx?.logger;
@@ -193,6 +204,11 @@ export class SessionMirror {
             return;
         await this.store.ready();
         this.startedAt = Date.now();
+        if (typeof this.lark?.fetchBotOpenId === 'function') {
+            void this.lark.fetchBotOpenId().then((id) => {
+                this.botId = typeof id === 'string' && id !== '' ? id : undefined;
+            }).catch(() => undefined);
+        }
         const offCreated = this.ctx.on('session/created', (session) => {
             void this.onSessionCreated(session).catch((error) => {
                 this.logger?.warn('dsh-feishu: mirror create failed: %o', error);
@@ -469,9 +485,13 @@ export class SessionMirror {
         const sessionId = binding?.sessionId;
         if (typeof sessionId !== 'string' || sessionId === '')
             return false;
+        const guest = options.guest === true;
+        // An operator @-mentioning a colleague is talking to that person: the
+        // message stays in the group and does not reach the session.
+        if (!guest && this.addressedToColleague(message))
+            return true;
         if (typeof message.messageId === 'string' && message.messageId !== '')
             this.lastUserMessage.set(message.chatId, message.messageId);
-        const guest = options.guest === true;
         // A hand-added group keeps a handful of commands for itself; a mirror
         // group passes every text to the model (it IS the session's surface).
         if (binding.kind === GROUP_CHAT_KIND && message.messageType === 'text'
@@ -511,10 +531,29 @@ export class SessionMirror {
         return true;
     }
     /**
+     * True when a text message @-mentions someone other than the bot. Only the
+     * bot's own id tells a person from the bot, so while it is unresolved no
+     * message is ever skipped. A message that mentions the bot alongside
+     * colleagues is still for the session.
+     */
+    addressedToColleague(message) {
+        if (message.messageType !== 'text')
+            return false;
+        const mentions = Array.isArray(message.mentions) ? message.mentions : [];
+        if (mentions.length === 0 || typeof this.botId !== 'string' || this.botId === '')
+            return false;
+        return !mentions.some((entry) => entry?.openId === this.botId);
+    }
+    /** Where files from a session's group are stored: one folder per session. */
+    inboundDirFor(sessionId) {
+        return this.inboundRoot === '' ? undefined : join(this.inboundRoot, shortSessionId(sessionId));
+    }
+    /**
      * Download an image / file the group sent and feed it to the session: the
      * image goes through the host attachment service (inline for the model,
-     * saved on disk when that is unavailable), files are saved under the
-     * session's working directory. The group is told when something failed.
+     * saved on disk when that is unavailable), files are saved outside any
+     * project (see {@link inboundDirFor}). The group is told when something
+     * failed.
      */
     async receiveAttachment(message, sessionId, { guest }) {
         let speaker;
@@ -533,7 +572,7 @@ export class SessionMirror {
         const outcome = await receiveAttachment({
             lark: this.lark,
             attachments: this.ctx.get('attachments'),
-            message: { ...message, cwd: agent.session?.header?.cwd },
+            message: { ...message, cwd: agent.session?.header?.cwd, inboundDir: this.inboundDirFor(sessionId) },
             speaker,
         });
         if (!outcome.ok) {

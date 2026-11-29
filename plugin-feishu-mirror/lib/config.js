@@ -45,13 +45,18 @@ export const Config = z.object({
     groupChats: z.union([z.const('off'), z.const('on')]).default('off'),
     /** Working directory for those group sessions; unset = the management-DM session's directory, else the process directory. */
     groupChatCwd: z.string().default(''),
+    /**
+     * Root of the dedicated area for files received from groups (one folder per
+     * session). Unset = `<DSH home>/feishu-inbound`, i.e. never inside a project.
+     */
+    inboundDir: z.string().default(''),
 });
 const CONFIG_KEYS = new Set([
     'mode', 'domain', 'operators', 'appId', 'appSecret', 'appIdRef', 'appSecretRef',
     'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
     'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
     'mirrorMode', 'mirrorGroupPrefix', 'mirrorInstance', 'mirrorGuestMode',
-    'groupChats', 'groupChatCwd',
+    'groupChats', 'groupChatCwd', 'inboundDir',
 ]);
 function envString(env, key) {
     const value = env[key]?.trim();
@@ -120,6 +125,7 @@ export function resolveConfig(config, env = process.env) {
     const mirrorGuestMode = config?.mirrorGuestMode === 'off' ? 'off' : 'mention';
     const groupChats = config?.groupChats === 'on' ? 'on' : 'off';
     const groupChatCwd = (config?.groupChatCwd ?? '').trim();
+    const inboundDir = (config?.inboundDir ?? '').trim();
     const configAppId = config?.appId?.trim();
     const configAppSecret = config?.appSecret?.trim();
     // DSH_FEISHU_OPERATORS (comma-separated open_ids) EXTENDS the config list —
@@ -166,6 +172,7 @@ export function resolveConfig(config, env = process.env) {
         mirrorGuestMode,
         groupChats,
         groupChatCwd,
+        inboundDir,
     });
 }
 //# sourceMappingURL=config.js.map

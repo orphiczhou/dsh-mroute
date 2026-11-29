@@ -61,12 +61,18 @@ export function parseFileContent(content) {
         return { fileKey: undefined, fileName: undefined };
     }
 }
-/** The directory inbound files land in: `<cwd>/feishu-inbound`, or a temp dir when the session has no cwd. */
-export function inboundDir(cwd) {
+/**
+ * The directory inbound files land in: `override` when the caller provides a
+ * dedicated area (a folder per session outside every project), else
+ * `<cwd>/feishu-inbound`, else a temp dir when the session has no cwd either.
+ */
+export function inboundDir(cwd, override) {
+    if (typeof override === 'string' && override !== '')
+        return override;
     return typeof cwd === 'string' && cwd !== '' ? join(cwd, INBOUND_DIR_NAME) : join(tmpdir(), 'dsh-feishu-inbound');
 }
-export function inboundPath(cwd, fileName, date = new Date()) {
-    return join(inboundDir(cwd), `${inboundStamp(date)}-${sanitizeFileName(fileName)}`);
+export function inboundPath(cwd, fileName, date = new Date(), override) {
+    return join(inboundDir(cwd, override), `${inboundStamp(date)}-${sanitizeFileName(fileName)}`);
 }
 function formatSize(bytes) {
     if (bytes < 1024)
@@ -106,9 +112,9 @@ export function describeImages({ speaker, images, dropped = 0 }) {
         return `${lead}${base}，均见附图。${tail}`.trim();
     return `${lead}${base}，已保存到：${saved.join('；')}。${tail}`.trim();
 }
-async function saveToDisk(cwd, fileName, bytes, date) {
-    const target = inboundPath(cwd, fileName, date);
-    await mkdir(inboundDir(cwd), { recursive: true });
+async function saveToDisk(cwd, fileName, bytes, date, override) {
+    const target = inboundPath(cwd, fileName, date, override);
+    await mkdir(inboundDir(cwd, override), { recursive: true });
     await writeFile(target, bytes);
     return target;
 }
@@ -143,7 +149,7 @@ async function receiveImage(lark, attachments, message, imageKey, index, count, 
     }
     if (typeof ref !== 'undefined')
         return { ok: true, bytes: bytes.length, ref };
-    return { ok: true, bytes: bytes.length, savedPath: await saveToDisk(message.cwd, fileName, bytes, date) };
+    return { ok: true, bytes: bytes.length, savedPath: await saveToDisk(message.cwd, fileName, bytes, date, message.inboundDir) };
 }
 /**
  * Download and admit one image / file message.
@@ -199,7 +205,7 @@ export async function receiveAttachment({ lark, attachments, message, speaker, d
     const fileName = message.fileName ?? `file-${inboundStamp(date)}.bin`;
     let savedPath;
     try {
-        savedPath = await saveToDisk(message.cwd, fileName, bytes, date);
+        savedPath = await saveToDisk(message.cwd, fileName, bytes, date, message.inboundDir);
     }
     catch {
         return { ok: false, reason: 'write-failed' };

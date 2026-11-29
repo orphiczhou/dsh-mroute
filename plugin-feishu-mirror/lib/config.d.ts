@@ -122,6 +122,8 @@ export interface ResolvedConfig {
     readonly groupChats: 'off' | 'on';
     /** Working directory for group sessions; empty = the management-DM session's directory, else the process directory. */
     readonly groupChatCwd: string;
+    /** Root of the area for files received from groups ('' = `<DSH home>/feishu-inbound`). */
+    readonly inboundDir: string;
 }
 /**
  * Validate, default, and merge the static config with `DSH_FEISHU_*` env

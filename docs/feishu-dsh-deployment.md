@@ -270,7 +270,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 镜像群原先和管理私聊一样过管理员白名单闸（`decidePairing`）：不在 `operators` 里的群成员发言被静默丢弃，@机器人也无效。新增 `mirrorGuestMode`（默认 `"mention"`）：非白名单成员在**镜像群内 @机器人**即注入，注入文本带 `[飞书群 · <姓名>]` 前缀，群内回显 `👤 <姓名>：…`；不 @ 不注入，且不进入管理命令流（`/stop`、`/resume` 不可用）。姓名经 `im.chatMembers.get` 解析并按群缓存。详见 [feishu-mirror-multi-user.md](feishu-mirror-multi-user.md)（根因、方案对比、实测证据）。
 
-当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.29`。
+当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.30`。
 
 ### 8.2 镜像群附件：`feishu_send` 工具（2026-11-29 冒烟通过）
 
@@ -293,7 +293,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 **实现**：
 - `lib/inbound.js` 解析 `file` 消息的 `file_key` / `file_name`（文件名去路径与非法字符）。
 - `lib/lark-client.js` 新增 `downloadResource(messageId, key, 'image'|'file')`（`im.messageResource.get`），`downloadImage` 成为其别名。
-- 新增 `lib/receive-files.js`：图片下载后嗅探格式，经宿主附件服务 `attachments.saveImage` 成图像块（与管理私聊发图同一条路），无服务/准入被拒时落盘到 `<会话 cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-feishu-image.<ext>`；文件落盘到 `<会话 cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-<原文件名>`，宿主支持原样存附件时另附文件块；无 cwd 落 `%TEMP%/dsh-feishu-inbound`；上限图片 10MB / 文件 30MB；失败原因映射为群内中文提示。
+- 新增 `lib/receive-files.js`：图片下载后嗅探格式，经宿主附件服务 `attachments.saveImage` 成图像块（与管理私聊发图同一条路），无服务/准入被拒时落盘到 `<会话 cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-feishu-image.<ext>`；文件落盘到 `<会话 cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-<原文件名>`，宿主支持原样存附件时另附文件块；无 cwd 落 `%TEMP%/dsh-feishu-inbound`；上限图片 10MB / 文件 30MB；失败原因映射为群内中文提示。（mirror.30 起落盘位置改为独立区域，见 §8.6。）
 - `lib/mirror.js`：`guestAllowed` 对 `image`/`file` 免 @ 放行（附件带不了 @；`mirrorGuestMode: "off"` 仍拒）；`handleInbound` 把附件交给 `receiveAttachment`——其他成员先回显 `👤 <姓名>：[图片]` / `[文件] <名>`，注入文本带 `[飞书群 · <姓名>]` 署名；管理员原样注入；成功给原消息加「收到」表情；失败回「附件未进入会话：<原因>」。附件消息同时成为回复锚点。
 
 **上游第二个缺陷（顺带修复）**：`bridgeSdkLogger` 对非字符串日志参数直接 `JSON.stringify`；SDK 在资源下载返回非 JSON 响应时以 warn 级打出原始响应对象（含 TLSSocket/Agent 循环引用），`JSON.stringify` 抛 `Converting circular structure to JSON`，导致**下载请求本身 reject**——上游管理私聊的收图路径同样中招。改为循环安全、按构造器名短路流/套接字对象、截长 2000 字符的描述。修复后 `tmp/diag-resource-get.mjs`：`getReadableStream` 取到 91 字节。
@@ -338,6 +338,21 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 - 接线点：`bot.js process()` 最前面 `if (await this.mirror?.adoptGroupChat(message, this.botOpenId) === true) return;`（在 guest 闸与 `decidePairing` 之前，非白名单成员的 @ 因此也能接入）。
 
 **验证**：单测 `test/mirror-group-chat.test.mjs`（接管与路由、cwd/selection 解析链、可受理矩阵、在途去重、失败丢弃、无默认模型拒绝、接入期间无关会话仍被镜像、命令、标题不改群名）全过；既有五组测试无回归。**重启后的实测步骤**：把机器人拉进一个普通群 → 管理员直接发一句（或成员 @机器人）→ 群里出现接入提示、助手回复回本群 → 发图/文件 → `/status`；核对该群的会话 id 与私聊 `/resume` 绑定的会话不同、镜像群行为不变。
+
+### 8.6 两项行为调整：管理员 @同事不进会话、收到的文件放独立区域（mirror.30，2026-11-29 实现，待重启生效）
+
+**起因**（均来自 11-29 晚在群 `DSH-DSH-Laptop-用harness方法论分析废纸壳降价` 的实测）：
+
+1. 管理员 21:16「@叶工，请对AI的工作做评价。」与 21:39「@叶工能看见我的消息么？AI不要回复这个消息。」两句都是 @ 人不 @ 机器人，却都被注入会话并由 AI 回了卡（第二句明写「AI不要回复」）。用户裁决：管理员 @ 真人（未 @机器人）的文字不进会话。
+2. 群成员发来的文件此前落在**会话工作目录**下的 `feishu-inbound/`，即落进了代码仓库的工作区（`git status` 出现未跟踪目录）。用户裁决：不要混进代码仓库，要单独一个区域。
+
+**实现**（`plugin-feishu-mirror/`）：
+
+- `lib/mirror.js`：`SessionMirror.start()` 调一次 `lark.fetchBotOpenId()` 缓存机器人自身 open_id（`botId`）；`handleInbound` 对管理员文字先过 `addressedToColleague(message)`——消息带 @ 且其中没有机器人 → 返回 true（已消费），不注入、不回卡、不记回复锚点。`botId` 未解析（启动瞬间或取号失败）时不跳过任何消息；@ 了同事也 @ 了机器人的消息照常进会话。镜像群与普通群（`kind: 'group'`）同一条路径，规则一致。
+- 落盘位置：`lib/config.js` 新增 `inboundDir`（默认空）；`lib/index.js` 传给 `SessionMirror` 的 `inboundRoot` = `inboundDir` 或 `<DSH home>/feishu-inbound`；`lib/mirror.js` 的 `inboundDirFor(sessionId)` = `<inboundRoot>/<会话 id 前 8 位>`，经 `message.inboundDir` 下传；`lib/receive-files.js` 的 `inboundDir` / `inboundPath` / `saveToDisk` 接受该目录并**优先于** `<会话 cwd>/feishu-inbound`。本机默认即 `C:\Users\sir_c\.dsh\feishu-inbound\<会话 id 前 8 位>\`。
+- 迁移：工作区里已有的两份真实文件（`2026年度IMS内部監査　監査所見一覧.xlsx`、`nano-banana-40f2abbb.jpg`）已移到 `C:\Users\sir_c\.dsh\feishu-inbound\6c9d02db\`，工作区的 `feishu-inbound/` 目录已删除；`.gitignore` 加了 `feishu-inbound/` 兜底。
+
+**验证**：`node --check` 通过；七组测试全过——`mirror-guest`（新增：@同事不注入/不回显/不记锚点、@同事且 @机器人照常注入、`botId` 未解析不跳过、`start()` 取号成功与失败两例、`inboundRoot` 落盘路径在独立区域而非会话 cwd）、`receive-files` 16（新增：`message.inboundDir` 优先、cwd 下连目录都不建、`inboundDir()` 三种取值）、`send-files` 7、`rich-text` 6、`mirror-group-chat`、`mirror-answer`、`bot-open-id` 5；另用 profile 里真实的 schemastery 3.19.0 跑 `tmp/check-config.mjs`：`inboundDir` 默认空、自定义值 trim、未知键仍被拒。**重启后的实测**：群里 @ 某位同事说一句话（不 @机器人）→ 会话无新轮次、群里无卡；再发一句同时 @机器人 → 照常；发一个文件 → 注入文本里的路径在 `C:\Users\sir_c\.dsh\feishu-inbound\<会话>\` 下，工作区不再出现 `feishu-inbound/`。
 
 ## 9. LAN 集群部署（2026-11-22 完成）
 
