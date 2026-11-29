@@ -23,11 +23,19 @@
 > `<session cwd>/feishu-inbound/` when that service is unavailable); a file is saved as
 > `<session cwd>/feishu-inbound/<yyyyMMdd-HHmmss>-<name>` so the agent's tools can read it.
 > A screenshot pasted into the composer (rich text) counts as an image message too: every
-> inline image becomes a block, the typed words are appended as a caption. Non-operators do
-> not need to @-mention the bot for attachments (they still do for text).
-> Operators' attachments are taken as-is; other members' attachments are admitted **without an
+> inline image becomes a block, the typed words are appended as a caption. Operators'
+> attachments are taken as-is; other members' attachments are admitted **without a
 > @-mention** (an attachment cannot carry one), attributed `[飞书群 · <name>]` and echoed as
 > `👤 <name>: [文件] …`. Images ≤ 10 MB, files ≤ 30 MB; a failed download is reported in the group.
+>
+> **Hand-added groups** (`groupChats: "on"` in the bundled config): a group the bot was added to
+> by hand gets a session of its own — minted by the first message that would be taken up
+> (an operator's message, a non-operator's @-mention, or anyone's attachment). Messages go to
+> that session and replies come back to that group; the DM session bound with `/resume` is
+> never involved, no mirror group is created for it and the group is never renamed. In the
+> group only `/status`, `/new` and `/stop` are recognised (`/new` and `/stop` are
+> operator-only). `groupChatCwd` sets the session's working directory; the model is the
+> phone's stored default, else the DSH settings default.
 
 > [English](README.md) | [简体中文](README.zh.md)
 

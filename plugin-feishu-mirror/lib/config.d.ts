@@ -118,6 +118,10 @@ export interface ResolvedConfig {
     readonly mirrorInstance: string;
     /** `mention`: non-operators drive a mirrored session by @-mentioning the bot; `off`: operator only. */
     readonly mirrorGuestMode: 'mention' | 'off';
+    /** `on`: a group the bot was added to by hand gets a session of its own; `off`: upstream behaviour. */
+    readonly groupChats: 'off' | 'on';
+    /** Working directory for group sessions; empty = the management-DM session's directory, else the process directory. */
+    readonly groupChatCwd: string;
 }
 /**
  * Validate, default, and merge the static config with `DSH_FEISHU_*` env

@@ -10,6 +10,10 @@
  * It deliberately does not touch the management DM / `/resume` flow. The
  * single Feishu WebSocket remains owned by FeishuBot (one bot per app), so the
  * mirror is a router on top of the same connection, never a second client.
+ *
+ * Groups the bot was added to by hand are routed the same way (config
+ * `groupChats`): the first message that counts mints a session of the group's
+ * own, so such a group never drives the management-DM session either.
  */
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
@@ -22,6 +26,11 @@ const MAX_GROUP_NAME = 60;
 /** Message types the mirror turns into session input without a text body. */
 const ATTACHMENT_TYPES = new Set(['image', 'file']);
 const UNSUPPORTED_NOTICE = '本群是 DSH 会话镜像，支持文本、图片和文件消息。';
+const GROUP_CHAT_NOTICE = '本群已接入 DSH，使用独立会话：管理员直接发言，其他成员请 @机器人；图片、文件直接发送。命令：/new 另起会话，/stop 停止当前回合，/status 查看会话。';
+const GROUP_CHAT_UNSUPPORTED_NOTICE = '本群由 DSH 会话接管，支持文本、图片和文件消息。';
+const GROUP_CHAT_COMMAND_HINT = '本群使用独立会话，仅支持 /new（另起会话）、/stop（停止当前回合）、/status（查看会话）。';
+/** Binding marker of a group the bot was added to by hand (as opposed to a mirror group it created). */
+const GROUP_CHAT_KIND = 'group';
 /**
  * Body budget per card. Feishu rejects card bodies over ~30KB (230025) and a
  * 1.0 card with CJK markdown is ~3 bytes per character, so 3500 characters —
@@ -39,6 +48,10 @@ function sessionTitle(session) {
             ? session.title
             : `新会话 ${String(session?.id ?? '').replace(/^session-/, '').slice(0, 8)}`;
     return raw.trim();
+}
+
+function shortSessionId(id) {
+    return String(id).replace(/^session-/, '').slice(0, 8);
 }
 
 function buildGroupName(prefix, title, instance) {
@@ -147,6 +160,10 @@ export class SessionMirror {
     lastUserMessage = new Map();
     /** chatId → Map<openId, displayName>, refreshed on a miss (new members). */
     memberNames = new Map();
+    /** Set while a hand-added group's session is being minted: `session/created` events are collected here instead of mirrored. */
+    adopting = null;
+    /** chatId → in-flight adoption, so a second message waits instead of slipping past. */
+    adoptingChats = new Map();
     disposers = [];
     disposed = false;
     startedAt = 0;
@@ -172,7 +189,7 @@ export class SessionMirror {
         return undefined;
     }
     async start() {
-        if (this.config.mirrorMode !== 'group')
+        if (this.config.mirrorMode !== 'group' && this.config.groupChats !== 'on')
             return;
         await this.store.ready();
         this.startedAt = Date.now();
@@ -205,6 +222,12 @@ export class SessionMirror {
         this.binders.clear();
         this.lastUserMessage.clear();
         this.memberNames.clear();
+        this.adopting = null;
+        this.adoptingChats.clear();
+    }
+    /** True for a group the bot was added to by hand and that now owns a session. */
+    isGroupChat(chatId) {
+        return this.store.get().chatBindings?.[chatId]?.kind === GROUP_CHAT_KIND;
     }
     /**
      * Resolve a speaker's display name from the group member table. A miss
@@ -269,6 +292,174 @@ export class SessionMirror {
         return message.mentions.some(mention => mention.openId === botOpenId);
     }
     /**
+     * Would this message be taken up once the group has a session? Operators
+     * always; other members with an attachment (it cannot carry an @) or with
+     * an @ aimed at the bot.
+     */
+    groupChatAdmissible(message, botOpenId) {
+        const attachment = ATTACHMENT_TYPES.has(message.messageType);
+        const text = message.messageType === 'text' && typeof message.text === 'string' && message.text.trim() !== '';
+        if (this.isOperator(message.openId))
+            return attachment || text;
+        if (attachment)
+            return true;
+        if (!text)
+            return false;
+        if (typeof botOpenId !== 'string' || botOpenId === '')
+            return false;
+        return message.mentions.some(mention => mention.openId === botOpenId);
+    }
+    /**
+     * A group the bot was added to by hand gets a session of its own: the
+     * first message that would be taken up mints it. From then on the group is
+     * an ordinary binding — the management-DM session is never involved.
+     * Resolves to true when the caller must drop the message (adoption was
+     * attempted and failed).
+     */
+    async adoptGroupChat(message, botOpenId) {
+        if (this.disposed || this.config.groupChats !== 'on' || message.chatType !== 'group')
+            return false;
+        const chatId = message.chatId;
+        if (this.store.get().chatBindings?.[chatId] !== undefined)
+            return false;
+        if (!this.groupChatAdmissible(message, botOpenId))
+            return false;
+        const inFlight = this.adoptingChats.get(chatId);
+        if (inFlight !== undefined)
+            return !(await inFlight);
+        const run = (async () => {
+            try {
+                const { sessionId } = await this.createGroupSession(chatId);
+                await this.bindGroupChat(chatId, sessionId);
+                await this.lark.sendText(chatId, GROUP_CHAT_NOTICE).catch(() => undefined);
+                this.logger?.info('dsh-feishu: group chat %s adopted for session %s', chatId, sessionId);
+                return true;
+            }
+            catch (error) {
+                this.logger?.warn('dsh-feishu: group chat %s adoption failed: %o', chatId, error);
+                await this.lark.sendText(chatId, `会话创建失败：${error instanceof Error ? error.message : String(error)}`).catch(() => undefined);
+                return false;
+            }
+        })();
+        this.adoptingChats.set(chatId, run);
+        try {
+            return !(await run);
+        }
+        finally {
+            this.adoptingChats.delete(chatId);
+        }
+    }
+    /** Working directory of a group session: configured, else the management-DM session's, else the process's. */
+    groupChatCwd(previousId) {
+        if (this.config.groupChatCwd !== '')
+            return this.config.groupChatCwd;
+        const boundCwd = previousId === undefined
+            ? undefined
+            : this.ctx.get('sessions')?.get(previousId)?.header?.cwd;
+        return typeof boundCwd === 'string' && boundCwd !== '' ? boundCwd : process.cwd();
+    }
+    /**
+     * Model selection for a group session. A bare `agents.create` carries no
+     * provider/model and dies on the first request, so the phone's stored
+     * default is used, else the settings default (same chain as the DM's /new).
+     */
+    groupChatSelection() {
+        const phone = this.store.get().phoneModel;
+        if (phone?.provider !== undefined && phone?.model !== undefined) {
+            return {
+                provider: phone.provider,
+                model: phone.model,
+                ...(phone.reasoningEffort === undefined ? {} : { reasoningEffort: phone.reasoningEffort }),
+            };
+        }
+        const fallback = this.ctx.get('agentDefaultModel')?.currentSelection?.();
+        return fallback?.provider !== undefined && fallback?.model !== undefined ? fallback : undefined;
+    }
+    /**
+     * Mint the session a hand-added group talks to. That session must not get
+     * a mirror group, so every `session/created` fired while the creation is
+     * in flight is collected; once ours is known, the others are handed back
+     * to the normal mirror path.
+     */
+    async createGroupSession(chatId) {
+        const cwd = this.groupChatCwd(this.store.get().boundSessionId);
+        const selection = this.groupChatSelection();
+        if (selection === undefined) {
+            throw new Error('没有可用的默认模型。请先在手机私聊里用 /model 选一次，或在 DSH 设置里配置默认模型。');
+        }
+        const binder = new SessionBinder(this.ctx);
+        this.adopting = { chatId, seen: [] };
+        let created;
+        try {
+            created = await binder.createNew(cwd, selection);
+        }
+        finally {
+            const { seen } = this.adopting;
+            this.adopting = null;
+            const mine = String(created?.sessionId);
+            for (const other of seen) {
+                if (String(other?.id) === mine)
+                    continue;
+                void this.onSessionCreated(other).catch((error) => {
+                    this.logger?.warn('dsh-feishu: mirror create failed: %o', error);
+                });
+            }
+        }
+        const sessionId = String(created.sessionId);
+        this.binders.set(sessionId, binder);
+        return { sessionId, cwd };
+    }
+    /** Point a hand-added group at a session; a session it held before stops posting there. */
+    async bindGroupChat(chatId, sessionId) {
+        const fresh = this.store.get();
+        const sessionToChat = { ...(fresh.sessionToChat ?? {}), [sessionId]: chatId };
+        const previous = fresh.chatBindings?.[chatId]?.sessionId;
+        if (typeof previous === 'string' && previous !== sessionId)
+            delete sessionToChat[previous];
+        await this.store.update({
+            chatBindings: {
+                ...(fresh.chatBindings ?? {}),
+                [chatId]: {
+                    sessionId,
+                    title: sessionTitle(this.ctx.get('sessions')?.get(sessionId) ?? { id: sessionId }),
+                    createdAt: Date.now(),
+                    kind: GROUP_CHAT_KIND,
+                },
+            },
+            sessionToChat,
+        });
+    }
+    /** `/new`, `/stop` and `/status` for a hand-added group's own session. */
+    async groupCommand(message, sessionId, { guest }) {
+        const chatId = message.chatId;
+        const name = (message.text ?? '').trim().split(/\s+/)[0].toLowerCase();
+        const reply = (text) => this.lark.sendText(chatId, text).catch(() => undefined);
+        if (name === '/status') {
+            const title = sessionTitle(this.ctx.get('sessions')?.get(sessionId) ?? { id: sessionId });
+            return reply(`本群会话：\`${shortSessionId(sessionId)}\`（${title}）`);
+        }
+        if (name !== '/new' && name !== '/stop')
+            return reply(GROUP_CHAT_COMMAND_HINT);
+        if (guest)
+            return reply(`仅管理员可以执行 ${name}。`);
+        if (name === '/stop') {
+            const agent = this.ctx.get('agents')?.get(sessionId);
+            if (agent === undefined || typeof agent.cancel !== 'function')
+                return reply('当前没有进行中的回合。');
+            agent.cancel({ kind: 'user' }, { keepInbox: true });
+            return reply('已请求停止当前回合。');
+        }
+        try {
+            const fresh = await this.createGroupSession(chatId);
+            await this.bindGroupChat(chatId, fresh.sessionId);
+            await reply(`已为本群另起会话 \`${shortSessionId(fresh.sessionId)}\`。`);
+        }
+        catch (error) {
+            this.logger?.warn('dsh-feishu: group chat %s /new failed: %o', chatId, error);
+            await reply(`另起会话失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    /**
      * Called from FeishuBot.process BEFORE the pairing gate (guest mode) or
      * right after it (operator). Returns true when consumed.
      */
@@ -280,18 +471,27 @@ export class SessionMirror {
             return false;
         if (typeof message.messageId === 'string' && message.messageId !== '')
             this.lastUserMessage.set(message.chatId, message.messageId);
+        const guest = options.guest === true;
+        // A hand-added group keeps a handful of commands for itself; a mirror
+        // group passes every text to the model (it IS the session's surface).
+        if (binding.kind === GROUP_CHAT_KIND && message.messageType === 'text'
+            && typeof message.text === 'string' && message.text.trim().startsWith('/')) {
+            void this.groupCommand(message, sessionId, { guest }).catch((error) => {
+                this.logger?.warn('dsh-feishu: group chat command failed: %o', error);
+            });
+            return true;
+        }
         if (ATTACHMENT_TYPES.has(message.messageType)) {
-            void this.receiveAttachment(message, sessionId, { guest: options.guest === true }).catch((error) => {
+            void this.receiveAttachment(message, sessionId, { guest }).catch((error) => {
                 this.logger?.warn('dsh-feishu: mirror attachment failed: %o', error);
             });
             return true;
         }
         if (message.messageType !== 'text' || typeof message.text !== 'string' || message.text.trim() === '') {
-            void this.lark.sendText(message.chatId, UNSUPPORTED_NOTICE);
+            void this.lark.sendText(message.chatId, binding.kind === GROUP_CHAT_KIND ? GROUP_CHAT_UNSUPPORTED_NOTICE : UNSUPPORTED_NOTICE);
             return true;
         }
         const text = message.text.trim();
-        const guest = options.guest === true;
         void (async () => {
             // Operators keep the untouched text (their desktop/DM wording is
             // unchanged); guests are attributed so the model can tell voices
@@ -346,7 +546,15 @@ export class SessionMirror {
             await this.lark.react(message.messageId, EMOJI_SEEN).catch(() => undefined);
     }
     async onSessionCreated(session) {
-        if (this.disposed || this.config.mirrorMode !== 'group')
+        if (this.disposed)
+            return;
+        // A group session is being minted right now: hold whatever else gets
+        // created meanwhile — createGroupSession hands it back afterwards.
+        if (this.adopting !== null) {
+            this.adopting.seen.push(session);
+            return;
+        }
+        if (this.config.mirrorMode !== 'group')
             return;
         const header = session?.header;
         if (header?.parentSession !== undefined)
@@ -495,6 +703,17 @@ export class SessionMirror {
             const current = state.chatBindings?.[chatId]?.title;
             if (current === title)
                 return;
+            // A hand-added group keeps the name its members gave it; only the
+            // stored title (card headers) follows the session.
+            if (state.chatBindings?.[chatId]?.kind === GROUP_CHAT_KIND) {
+                const binding = state.chatBindings[chatId];
+                void this.store.update({
+                    chatBindings: { ...(state.chatBindings ?? {}), [chatId]: { ...binding, title } },
+                }).catch((error) => {
+                    this.logger?.warn('dsh-feishu: group chat title update failed: %o', error);
+                });
+                return;
+            }
             void this.renameGroup(chatId, title).catch((error) => {
                 this.logger?.warn('dsh-feishu: mirror rename failed: %o', error);
             });

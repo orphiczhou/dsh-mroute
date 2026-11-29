@@ -465,6 +465,12 @@ export class FeishuBot {
         return this.botOpenId === undefined || message.mentions.some(mention => mention.openId === this.botOpenId);
     }
     async process(message) {
+        // A group the bot was added to by hand talks to a session of its own
+        // (config groupChats): mint it on the first message that counts, then
+        // route like any other binding below. A failed mint consumes the
+        // message — it must not fall through to the management-DM session.
+        if (await this.mirror?.adoptGroupChat(message, this.botOpenId) === true)
+            return;
         // Guest mode (multi-user mirror groups): a NON-operator may drive a
         // mirrored session by @-mentioning the bot. This runs BEFORE the
         // pairing gate because that gate drops unknown senders outright —

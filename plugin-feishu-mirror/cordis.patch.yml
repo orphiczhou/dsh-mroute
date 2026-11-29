@@ -10,6 +10,9 @@
         mode: on
         mirrorMode: group
         mirrorGroupPrefix: DSH
+        # Groups the bot is added to by hand each get a session of their own
+        # (never the management-DM session).
+        groupChats: on
         operators:
           - ou_6cfded525e9b85bc9e944ea0cabe6900
         # domain: feishu        # feishu | lark

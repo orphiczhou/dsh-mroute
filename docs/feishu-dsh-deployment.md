@@ -270,7 +270,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 镜像群原先和管理私聊一样过管理员白名单闸（`decidePairing`）：不在 `operators` 里的群成员发言被静默丢弃，@机器人也无效。新增 `mirrorGuestMode`（默认 `"mention"`）：非白名单成员在**镜像群内 @机器人**即注入，注入文本带 `[飞书群 · <姓名>]` 前缀，群内回显 `👤 <姓名>：…`；不 @ 不注入，且不进入管理命令流（`/stop`、`/resume` 不可用）。姓名经 `im.chatMembers.get` 解析并按群缓存。详见 [feishu-mirror-multi-user.md](feishu-mirror-multi-user.md)（根因、方案对比、实测证据）。
 
-当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.27`。
+当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.28`。
 
 ### 8.2 镜像群附件：`feishu_send` 工具（2026-11-29 冒烟通过）
 
@@ -311,6 +311,19 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 **实测通过（mirror.27，2026-11-29 20:54 重启后，管理员路径）**：20:56:27 带说明的截图 `om_x100b7ff64176f4a0b0b900faf5d95bc`（`post`，1 图 732×714 + 文字「带文字的图片。」）→ 会话收到 `发来一张图片（见附图，222.6 KB）。` + 图像块（模型直接读到了截图内容）+ `附言：带文字的图片。`，无署名前缀、群里无回显；20:56:43 文件 `om_x100b7ff65e7774a8ce1c9cdb3dd03da`（`nano-banana-40f2abbb.jpg`，1.1 MB，以文件形式发送）→ 落盘 `feishu-inbound\20261129-205644-nano-banana-40f2abbb.jpg` + 宿主文件块；两条原消息上均读到 `Get` 表情（`tmp/read-msg-content.mjs`）。
 
 **待办**：其他成员（叶晨）不 @ 发图/文件的实测；四节点同步 mirror.27。
+
+### 8.4 普通群独立会话（mirror.28，2026-11-29 实现，待重启实测）
+
+**起因**：用户让同事在「另外一个群」（手工建的普通群）发文件做测试，没有任何同步。排查（`tmp/list-bot-chats.mjs`）：机器人只在插件自己建的 11 个镜像群里，**不在那个群**——飞书不会把事件推给不在群里的应用，所以无任何反应。同时确认了上游对普通群的既有行为：文字需 @机器人、且借用管理私聊 `/resume` 绑定的会话（群与私聊共用一个会话），附件在普通群完全不收。用户裁决：「普通群里的消息会话，当然要在普通群里。不要和镜像群混了。」
+
+**实现**（`plugin-feishu-mirror/`，提交见 git log）：
+
+- 配置新增 `groupChats`（`on` / `off`，随包 `cordis.patch.yml` 默认 `on`；四节点的 profile patch 未写该键 = `off`，行为不变）与 `groupChatCwd`（留空 → 管理私聊绑定会话的 cwd → 进程 cwd）。
+- 手工拉入的普通群以 `chatBindings[chatId] = { sessionId, title, createdAt, kind: 'group' }` 成为绑定，**复用镜像群全部入站/出站逻辑**（管理员直接发言、其他成员 @机器人、附件免 @、署名回显、回复锚定、answerCard）。差异只有四点：懒创建（首条会被受理的消息触发 `SessionBinder.createNew`）；接入期间产生的其他根会话照常建镜像群，群会话自己不建；不改群名；群内只认 `/status`（任何人）、`/new`、`/stop`（仅管理员），其余斜杠命令回提示。
+- 新会话必须带模型选择（裸 `agents.create` 首次请求会报 `agent has no provider/model`）：取手机端 `/model` 存过的默认 → `ctx.get('agentDefaultModel').currentSelection()`（宿主包 `@deepseek-ai/dsh-agent-default-model`，服务名 `agentDefaultModel`，已在 asar 源码核实）。两处都没有时拒绝接入，群里回「会话创建失败：没有可用的默认模型。…」，该消息丢弃、群保持未绑定，下一条消息重试。
+- 接线点：`bot.js process()` 最前面 `if (await this.mirror?.adoptGroupChat(message, this.botOpenId) === true) return;`（在 guest 闸与 `decidePairing` 之前，非白名单成员的 @ 因此也能接入）。
+
+**验证**：单测 `test/mirror-group-chat.test.mjs`（接管与路由、cwd/selection 解析链、可受理矩阵、在途去重、失败丢弃、无默认模型拒绝、接入期间无关会话仍被镜像、命令、标题不改群名）全过；既有五组测试无回归。**重启后的实测步骤**：把机器人拉进一个普通群 → 管理员直接发一句（或成员 @机器人）→ 群里出现接入提示、助手回复回本群 → 发图/文件 → `/status`；核对该群的会话 id 与私聊 `/resume` 绑定的会话不同、镜像群行为不变。
 
 ## 9. LAN 集群部署（2026-11-22 完成）
 

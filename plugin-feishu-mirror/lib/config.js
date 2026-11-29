@@ -35,12 +35,23 @@ export const Config = z.object({
      * - `off`: operator only (the pre-multi-user behaviour).
      */
     mirrorGuestMode: z.union([z.const('mention'), z.const('off')]).default('mention'),
+    /**
+     * Groups the bot was added to by hand (not mirror groups it created).
+     * - `on`: the first admitted message in such a group gives it a session of
+     *   its own — messages go there, answers come back to that group; the
+     *   management-DM session is never involved.
+     * - `off`: upstream behaviour (a group @ drives the management-DM session).
+     */
+    groupChats: z.union([z.const('off'), z.const('on')]).default('off'),
+    /** Working directory for those group sessions; unset = the management-DM session's directory, else the process directory. */
+    groupChatCwd: z.string().default(''),
 });
 const CONFIG_KEYS = new Set([
     'mode', 'domain', 'operators', 'appId', 'appSecret', 'appIdRef', 'appSecretRef',
     'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
     'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
     'mirrorMode', 'mirrorGroupPrefix', 'mirrorInstance', 'mirrorGuestMode',
+    'groupChats', 'groupChatCwd',
 ]);
 function envString(env, key) {
     const value = env[key]?.trim();
@@ -107,6 +118,8 @@ export function resolveConfig(config, env = process.env) {
     const mirrorInstance = (config?.mirrorInstance ?? '').trim();
     // Anything but an explicit "off" keeps the multi-user default.
     const mirrorGuestMode = config?.mirrorGuestMode === 'off' ? 'off' : 'mention';
+    const groupChats = config?.groupChats === 'on' ? 'on' : 'off';
+    const groupChatCwd = (config?.groupChatCwd ?? '').trim();
     const configAppId = config?.appId?.trim();
     const configAppSecret = config?.appSecret?.trim();
     // DSH_FEISHU_OPERATORS (comma-separated open_ids) EXTENDS the config list —
@@ -151,6 +164,8 @@ export function resolveConfig(config, env = process.env) {
         mirrorGroupPrefix,
         mirrorInstance,
         mirrorGuestMode,
+        groupChats,
+        groupChatCwd,
     });
 }
 //# sourceMappingURL=config.js.map
