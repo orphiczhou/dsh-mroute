@@ -112,6 +112,12 @@ export interface ResolvedConfig {
     readonly toolDetail: 'off' | 'brief' | 'full';
     readonly askRace: boolean;
     readonly askRouterTakeover: boolean;
+    readonly mirrorMode: 'off' | 'group';
+    readonly mirrorGroupPrefix: string;
+    /** Optional instance tag baked into mirror group names (`DSH-<instance>-<title>`). */
+    readonly mirrorInstance: string;
+    /** `mention`: non-operators drive a mirrored session by @-mentioning the bot; `off`: operator only. */
+    readonly mirrorGuestMode: 'mention' | 'off';
 }
 /**
  * Validate, default, and merge the static config with `DSH_FEISHU_*` env

@@ -240,6 +240,7 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 | `roundButtons` | `"off"` | round 卡底部的快捷按钮：`on` 在进行中卡渲染 ⛔ 停止、在结束卡渲染 ▶️ 继续；`off` 两个都不渲染——停止走 `/stop` 命令（自带确认卡）。环境变量覆盖：`DSH_FEISHU_ROUND_BUTTONS` |
 | `mirrorMode` | `"off"` | `"group"` 为每个新根会话自动建飞书私密群并镜像收发；`"off"` 关闭。**本 fork 新增** |
 | `mirrorGroupPrefix` | `"DSH"` | 镜像群名前缀，最终群名 `<prefix> - <会话标题>`，超过 60 字符截断。**本 fork 新增** |
+| `mirrorGuestMode` | `"mention"` | 镜像群**多人协作**：`"mention"` 允许不在 `operators` 白名单里的群成员在 **@机器人** 时把发言注入会话（注入文本带 `[飞书群 · <姓名>]` 前缀，群内回显 `👤 <姓名>：…`；不 @ 不注入，且不能使用 `/stop` `/resume` 等管理命令）；`"off"` 恢复只有白名单成员可发言。**本 fork 新增** |
 | `appIdRef` / `appSecretRef` | `DSH_FEISHU_APP_ID/SECRET` | credentials ref 名 |
 
 凭证解析优先级：patch 明文 > 环境变量 `DSH_FEISHU_APP_ID/SECRET` > credentials 服务。

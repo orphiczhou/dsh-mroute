@@ -14,6 +14,7 @@
  * @module @aiwayds/dsh-feishu
  */
 import { closeSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +30,7 @@ import { Config, resolveConfig } from "./config.js";
 import { LarkClient } from "./lark-client.js";
 import { SessionMirror } from "./mirror.js";
 import { runOnboard } from "./onboard.js";
-import { StateStore } from "./state-store.js";
+import { resolveDshHome, StateStore } from "./state-store.js";
 export const name = 'dsh-feishu';
 /** Seams consumed: the agent service that drives sessions, plus the skill
  *  registry that serves the bundled usage/config guide. */
@@ -37,9 +38,14 @@ export const inject = ['agents', 'skills'];
 export { Config, resolveConfig };
 export { FeishuBot, SessionBinder, SessionMirror, StateStore, LarkClient, buildAllowlist, releaseLock };
 // ------------------------------------------------------------ single instance --
-/** Lock file path: one bot instance per machine (cluster mode has no broadcast). */
-export function lockFilePath() {
-    return join(tmpdir(), 'dsh-feishu-bot.lock');
+/** Lock file path: one bot instance per dsh home. Machines can host several
+ *  dsh instances (cluster: dsh-a and dsh-b share a box), so the machine-wide
+ *  tmp dir alone would wrongly serialize distinct homes — suffix by home. */
+export function lockFilePath(home) {
+    const suffix = home
+        ? '-' + createHash('sha1').update(home).digest('hex').slice(0, 8)
+        : '';
+    return join(tmpdir(), `dsh-feishu-bot${suffix}.lock`);
 }
 function processAlive(pid) {
     try {
@@ -267,10 +273,12 @@ export function apply(ctx, config = {}) {
     let bot;
     let tornDown = false;
     let lockFd;
+    let lockPath;
     let armed = false;
     let arming;
     const releaseArmLock = () => {
-        releaseLock(lockFd);
+        releaseLock(lockFd, lockPath);
+        lockPath = undefined;
         lockFd = undefined;
     };
     /** The effective admin list: config/env operators ∪ persisted pairing admins. */
@@ -303,7 +311,11 @@ export function apply(ctx, config = {}) {
             // Bounded — makes the persisted pairing admins visible before the
             // effective-operator reads below.
             await store.ready();
-            const fd = acquireLock();
+            // Per-dsh-home lock: two instances on one machine (cluster) must
+            // not serialize each other — the old machine-wide lock kept B
+            // dormant while A held it.
+            lockPath = lockFilePath(resolveDshHome(ctx));
+            const fd = acquireLock(lockPath);
             if (fd === undefined) {
                 ctx.logger.warn('dsh-feishu: another instance holds the bot lock — this fiber stays dormant');
                 return { armed: false, detail: '另一实例持有机器人锁' };

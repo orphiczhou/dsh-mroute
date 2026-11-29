@@ -465,6 +465,17 @@ export class FeishuBot {
         return this.botOpenId === undefined || message.mentions.some(mention => mention.openId === this.botOpenId);
     }
     async process(message) {
+        // Guest mode (multi-user mirror groups): a NON-operator may drive a
+        // mirrored session by @-mentioning the bot. This runs BEFORE the
+        // pairing gate because that gate drops unknown senders outright —
+        // exactly the people a meeting-style group is meant to admit. Scope is
+        // tight: only groups this plugin mirrored itself, only text, and only
+        // an @ aimed at the bot. Guests never reach the command flow below
+        // (/stop, /resume, … stay operator-only) and never gain card rights.
+        if (this.mirror?.guestAllowed(message, this.botOpenId) === true) {
+            if (this.mirror.handleInbound(message, { guest: true }) === true)
+                return;
+        }
         // Pairing gate (replaces the plain allowlist check): the operator lists
         // are unioned with the PERSISTED pairing admins, re-read on every message
         // so a just-confirmed pairing takes effect in this very process. When the
@@ -483,8 +494,8 @@ export class FeishuBot {
             return;
         }
         // Mirror groups are session-scoped and intentionally exempt from the
-        // group @ gate: the group contains only the operator + bot, so every
-        // message in it belongs to the mapped session.
+        // group @ gate for the OPERATOR: the operator speaks freely, the group
+        // maps to exactly one session. (Guests were handled above.)
         if (this.mirror?.handleInbound(message) === true)
             return;
         if (message.chatType === 'group' && !this.groupGate(message))

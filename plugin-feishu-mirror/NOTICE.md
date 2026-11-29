@@ -6,11 +6,13 @@
 - 上游版本：0.18.0（`lib/` 与 `skills/` 原样保留）
 - 本 fork 修改：
   - 新增 `lib/mirror.js`：`SessionMirror` 监听宿主 `session/created`，为每个根会话创建飞书私密群并维护 `chatBindings` / `sessionToChat`；群内文本免 @ 注入对应会话，助手最终回复卡片回群。
-  - `lib/config.js`：新增 `mirrorMode`、`mirrorGroupPrefix` 两个配置键。
+  - `lib/config.js`：新增 `mirrorMode`、`mirrorGroupPrefix`、`mirrorGuestMode` 三个配置键。
   - `lib/state-store.js`：运行态增加 `chatBindings` 与 `sessionToChat`，并兼容字符串/对象两种映射值。
-  - `lib/lark-client.js`：新增 `createChatGroup`、`updateChatName`。
-  - `lib/bot.js`：启动/停止镜像路由器；入站消息在 group @ gate 之前交给镜像路由器。
-  - `lib/index.js`：构造 `SessionMirror` 并注入 `FeishuBot`。
+  - `lib/lark-client.js`：新增 `createChatGroup`、`updateChatName`、`listChatMembers`；**修复上游 bug** `fetchBotOpenId` 只读 `response.data.open_id`，而 `/open-apis/bot/v3/info` 实际返回 `response.bot.open_id`（无 data 信封），导致上游 `botOpenId` 恒为 undefined。
+  - `lib/bot.js`：启动/停止镜像路由器；入站消息在 group @ gate 之前交给镜像路由器；**多人协作**——非白名单群成员 @机器人 的消息在管理员白名单闸（`decidePairing`）之前放行给镜像路由器，带发言人姓名注入，不进入管理命令流。
+  - `lib/index.js`：构造 `SessionMirror` 并注入 `FeishuBot`；单实例锁按 DSH_HOME 取哈希后缀（同机多实例不互斥）。
   - `cordis.patch.yml`：bundle 名改为 `@local/dsh-feishu-mirror`，insert id `dsh-feishu-mirror`。
+  - 新增 `test/`：`mirror-guest.test.mjs`（多人协作准入真值表与署名注入）、`bot-open-id.test.mjs`（`fetchBotOpenId` 两种响应形状回归）。
+  - 卡片改为 schema 1.0（`wide_screen_mode` + markdown），群内有用户消息时用 `reply` 锚定回复；回复按 3500 字符分段。
 
 原包 LICENSE 保留在 `LICENSE`（Apache-2.0）。本 fork 的修改同样按 Apache-2.0 发布。

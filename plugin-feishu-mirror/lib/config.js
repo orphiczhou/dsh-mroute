@@ -26,12 +26,21 @@ export const Config = z.object({
     askRouterTakeover: z.boolean().default(false),
     mirrorMode: z.union([z.const('off'), z.const('group')]).default('off'),
     mirrorGroupPrefix: z.string().default('DSH'),
+    mirrorInstance: z.string().default(''),
+    /**
+     * Who may drive a mirrored session from its mirror group.
+     * - `mention`: the operator speaks freely; any OTHER group member must
+     *   @-mention the bot (explicit intent — group chatter never reaches the
+     *   model). This is the multi-user collaboration mode.
+     * - `off`: operator only (the pre-multi-user behaviour).
+     */
+    mirrorGuestMode: z.union([z.const('mention'), z.const('off')]).default('mention'),
 });
 const CONFIG_KEYS = new Set([
     'mode', 'domain', 'operators', 'appId', 'appSecret', 'appIdRef', 'appSecretRef',
     'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
     'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
-    'mirrorMode', 'mirrorGroupPrefix',
+    'mirrorMode', 'mirrorGroupPrefix', 'mirrorInstance', 'mirrorGuestMode',
 ]);
 function envString(env, key) {
     const value = env[key]?.trim();
@@ -93,6 +102,11 @@ export function resolveConfig(config, env = process.env) {
     const askRouterTakeover = config?.askRouterTakeover ?? envBoolean(env, 'DSH_FEISHU_ASK_ROUTER_TAKEOVER') ?? false;
     const mirrorMode = config?.mirrorMode === 'group' ? 'group' : 'off';
     const mirrorGroupPrefix = (config?.mirrorGroupPrefix ?? 'DSH').trim() || 'DSH';
+    // Instance tag baked into mirror group names: `DSH-<instance>-<title>` keeps
+    // groups from a laptop and its LAN nodes distinguishable in one Feishu sidebar.
+    const mirrorInstance = (config?.mirrorInstance ?? '').trim();
+    // Anything but an explicit "off" keeps the multi-user default.
+    const mirrorGuestMode = config?.mirrorGuestMode === 'off' ? 'off' : 'mention';
     const configAppId = config?.appId?.trim();
     const configAppSecret = config?.appSecret?.trim();
     // DSH_FEISHU_OPERATORS (comma-separated open_ids) EXTENDS the config list —
@@ -135,6 +149,8 @@ export function resolveConfig(config, env = process.env) {
         askRouterTakeover,
         mirrorMode,
         mirrorGroupPrefix,
+        mirrorInstance,
+        mirrorGuestMode,
     });
 }
 //# sourceMappingURL=config.js.map

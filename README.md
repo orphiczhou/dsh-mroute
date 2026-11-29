@@ -203,8 +203,10 @@ skills/mroute-dispatch/  # 本仓库产出的全局 skill
 plugin-quota-multi/      # 多渠道额度插件（dsh-quota 的 fork，加小米 MiMo）
 plugin-orb-quota/        # 大肥鱼浮球 × 多渠道额度（dsh-orb-cordis 的 fork）
 plugin-lan-scheduler/    # LAN 多机 DSH 调度层（可靠性深化 + 审计）
-plugin-lan-status/       # 只读多节点状态面板（独立 HTTP，无 client 半）
-plugin-feishu-mirror/    # 飞书镜像插件
+plugin-lan-status/       # 只读多节点状态面板（Host 值班台 + Client dock 入口，v0.3.0）
+plugin-lan-trust/        # 可信 LAN 自动登录网关（token→cookie，浏览器无 token）
+plugin-feishu-mirror/    # 飞书镜像插件（每根会话一个私密群）
+plugin-lark-kb-mcp/      # lark-mcp 包装插件（显式注入 credentials，修复模板启动失败）
 _template/               # 新插件脚手架
 AGENTS.md                # 工作区协作方法与环境事实（指挥官/工人纪律）
 ```
@@ -220,6 +222,7 @@ AGENTS.md                # 工作区协作方法与环境事实（指挥官/工�
 | [docs/05-m3-devlog.md](docs/05-m3-devlog.md) | 里程碑 devlog（M3 → M4.11，含每个坑的实测证据） |
 | [docs/08-m4-test-guide.md](docs/08-m4-test-guide.md) | 面板手工测试卡（强刷、折叠、阈值、冲突、语种） |
 | [docs/09-multi-model-session-audit.md](docs/09-multi-model-session-audit.md) | 多模型会话审计报告 |
+| [docs/feishu-dsh-deployment.md](docs/feishu-dsh-deployment.md) | 飞书 IM 桥 + 知识库 + 群镜像部署记录（含权限坑） |
 | [AGENTS.md](AGENTS.md) | 协作纪律 + 环境坑（type 数组、PS BOM、dsh-app:// 等） |
 
 ## 开发与自检

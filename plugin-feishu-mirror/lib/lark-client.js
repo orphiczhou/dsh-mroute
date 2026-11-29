@@ -286,6 +286,33 @@ export class LarkClient {
             return false;
         }
     }
+    /**
+     * List the human members of a group the bot sits in: `{ openId, name }`.
+     * Used to resolve a speaker's display name for attribution. Requires the
+     * `im:chat` tenant scope. Empty array on failure (attribution degrades to
+     * an id fragment — a name lookup must never block an injection).
+     */
+    async listChatMembers(chatId) {
+        try {
+            const response = await requestFeishu(() => this.client.im.chatMembers.get({
+                path: { chat_id: chatId },
+                params: { member_id_type: 'open_id', page_size: 100 },
+            }), { sleep: this.sleep });
+            const items = response?.data?.items ?? [];
+            const members = [];
+            for (const item of items) {
+                const openId = item.member_id;
+                if (typeof openId !== 'string' || openId === '')
+                    continue;
+                members.push({ openId, name: typeof item.name === 'string' ? item.name : '' });
+            }
+            return members;
+        }
+        catch (error) {
+            this.onError('list-chat-members', error);
+            return [];
+        }
+    }
     async sendCard(chatId, card) {
         try {
             const response = await requestFeishu(() => this.client.im.message.create({
@@ -300,6 +327,28 @@ export class LarkClient {
         }
         catch (error) {
             this.onError('send-card', error);
+            return undefined;
+        }
+    }
+    /**
+     * Reply to a message with a card (thread reply). Proma uses this in groups:
+     * a reply is anchored to the user's message instead of being a free-floating
+     * bot message, and in our rendering investigation it was the one untried
+     * sender-side variable left. Returns the new message_id (undefined on failure).
+     */
+    async replyCard(messageId, card) {
+        try {
+            const response = await requestFeishu(() => this.client.im.message.reply({
+                path: { message_id: messageId },
+                data: {
+                    msg_type: 'interactive',
+                    content: JSON.stringify(card),
+                },
+            }), { sleep: this.sleep });
+            return response?.data?.message_id;
+        }
+        catch (error) {
+            this.onError('reply-card', error);
             return undefined;
         }
     }
@@ -353,7 +402,11 @@ export class LarkClient {
                 url: '/open-apis/bot/v3/info',
                 method: 'GET',
             }), { sleep: this.sleep });
-            const openId = response?.data?.open_id;
+            // /bot/v3/info is one of the few endpoints with NO `data` envelope:
+            // the payload is `{ bot: { open_id, … }, code, msg }`. The upstream
+            // read `data.open_id` only, so botOpenId stayed undefined forever
+            // (masked by the "any mention counts" fallback). Accept both.
+            const openId = response?.data?.open_id ?? response?.bot?.open_id;
             return typeof openId === 'string' && openId !== '' ? openId : undefined;
         }
         catch (error) {

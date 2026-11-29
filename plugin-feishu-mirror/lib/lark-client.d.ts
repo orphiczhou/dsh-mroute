@@ -27,7 +27,11 @@ export interface LarkGateway {
     createChatGroup(name: string, openIds: string[]): Promise<string | undefined>;
     /** Rename a group the bot owns; false on failure. */
     updateChatName(chatId: string, name: string): Promise<boolean>;
+    /** Human members of a group as `{ openId, name }`; empty on failure. */
+    listChatMembers(chatId: string): Promise<Array<{ openId: string; name: string }>>;
     sendCard(chatId: string, card: AnyCard): Promise<string | undefined>;
+    /** Reply to a message with a card (thread reply); returns the new message_id. */
+    replyCard(messageId: string, card: AnyCard): Promise<string | undefined>;
     patchCard(messageId: string, card: AnyCard): Promise<boolean>;
     react(messageId: string, emojiType: string): Promise<void>;
     /** Download one image resource; undefined on failure (best-effort). */
@@ -113,7 +117,11 @@ export declare class LarkClient implements LarkGateway {
     createChatGroup(name: string, openIds: string[]): Promise<string | undefined>;
     /** Rename a group the bot owns; false on failure. */
     updateChatName(chatId: string, name: string): Promise<boolean>;
+    /** Human members of a group as `{ openId, name }`; empty on failure. */
+    listChatMembers(chatId: string): Promise<Array<{ openId: string; name: string }>>;
     sendCard(chatId: string, card: AnyCard): Promise<string | undefined>;
+    /** Reply to a message with a card (thread reply); returns the new message_id. */
+    replyCard(messageId: string, card: AnyCard): Promise<string | undefined>;
     patchCard(messageId: string, card: AnyCard): Promise<boolean>;
     react(messageId: string, emojiType: string): Promise<void>;
     downloadImage(messageId: string, imageKey: string): Promise<Uint8Array | undefined>;

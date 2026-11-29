@@ -5,6 +5,12 @@
 > root session gets a private Feishu group named `DSH - <title>`; plain text in that group is
 > injected into the mapped session and the assistant's final reply is posted back. The original
 > single-binding DM, approval cards and `/resume` remain available.
+>
+> **Multi-user groups** (`mirrorGuestMode: "mention"`, the default): pull colleagues into a
+> mirror group — a non-operator's message is injected as soon as it **@-mentions the bot**,
+> prefixed with the sender's name (`[飞书群 · <name>]`), and echoed in the group as
+> `👤 <name>: …`. Without a mention nothing is injected, and guests cannot use management
+> commands such as `/stop` or `/resume`.
 
 > [English](README.md) | [简体中文](README.zh.md)
 

@@ -17,7 +17,14 @@ import { SessionBinder } from './binder.js';
 import { textOfContent, truncateBody } from './text.js';
 
 const MAX_GROUP_NAME = 60;
-const MAX_CARD_CHARS = 10000;
+/**
+ * Body budget per card. Feishu rejects card bodies over ~30KB (230025) and a
+ * 1.0 card with CJK markdown is ~3 bytes per character, so 3500 characters —
+ * the same budget the management DM uses (config.js bodySegmentChars) — leaves
+ * ample headroom for the JSON envelope. Longer answers are split into several
+ * cards instead of being silently dropped.
+ */
+const MAX_CARD_CHARS = 3500;
 
 function sessionTitle(session) {
     const header = session?.header;
@@ -29,23 +36,80 @@ function sessionTitle(session) {
     return raw.trim();
 }
 
-function buildGroupName(prefix, title) {
-    const full = `${prefix} - ${title}`;
+function buildGroupName(prefix, title, instance) {
+    const tag = typeof instance === 'string' && instance.trim() !== '' ? `${instance.trim()}-` : '';
+    const full = `${prefix}-${tag}${title}`;
     return full.length > MAX_GROUP_NAME ? `${full.slice(0, MAX_GROUP_NAME - 1)}…` : full;
 }
 
-function answerCard(title, text) {
+/**
+ * Split a markdown answer into card-sized segments on paragraph boundaries so
+ * every segment fits MAX_CARD_CHARS. Falls back to a hard cut for a single
+ * oversized paragraph (truncateBody appends the visible omission notice).
+ */
+function segmentAnswer(text, max) {
+    const trimmed = text.trim();
+    if (trimmed.length <= max)
+        return [trimmed];
+    const segments = [];
+    let current = '';
+    for (const block of trimmed.split(/\n{2,}/)) {
+        const piece = current === '' ? block : `${current}\n\n${block}`;
+        if (piece.length <= max) {
+            current = piece;
+            continue;
+        }
+        if (current !== '') {
+            segments.push(current);
+            current = '';
+        }
+        if (block.length <= max) {
+            current = block;
+            continue;
+        }
+        // One paragraph longer than the budget: hard-split it in max-sized runs.
+        for (let at = 0; at < block.length; at += max)
+            segments.push(block.slice(at, at + max));
+    }
+    if (current !== '')
+        segments.push(current);
+    return segments;
+}
+
+/**
+ * Card schema 1.0 — the shape Proma uses for group replies
+ * (`config.wide_screen_mode` + `elements[].markdown`). The management DM's
+ * 2.0 cards render fine, but the mirror group is the surface where 2.0 cards
+ * were reported invisible, so the mirror deliberately follows the proven
+ * 1.0 shape until the 2.0 path is re-verified.
+ */
+function answerCard(title, text, part, total) {
+    const suffix = total > 1 ? `（${part}/${total}）` : '';
     return {
         config: { wide_screen_mode: true },
         header: {
             template: 'blue',
-            title: { tag: 'plain_text', content: title },
+            title: { tag: 'plain_text', content: `${title}${suffix}` },
         },
-        elements: [{
-                tag: 'div',
-                text: { tag: 'lark_md', content: truncateBody(text, MAX_CARD_CHARS) },
-            }],
+        elements: [{ tag: 'markdown', content: truncateBody(text, MAX_CARD_CHARS) }],
     };
+}
+
+function lastAssistantText(session) {
+    let events = [];
+    try {
+        events = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : [];
+    }
+    catch { /* fall through — turn/end without a readable log is harmless */ }
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+        const event = events[i];
+        if (event?.type !== 'assistant/message')
+            continue;
+        const text = textOfContent(event.data?.message?.content);
+        if (typeof text === 'string' && text.trim() !== '')
+            return text;
+    }
+    return '';
 }
 
 function welcomeCard(groupName, sessionId) {
@@ -56,12 +120,9 @@ function welcomeCard(groupName, sessionId) {
             title: { tag: 'plain_text', content: groupName },
         },
         elements: [{
-                tag: 'div',
-                text: {
-                    tag: 'lark_md',
-                    content: `已绑定 DSH 会话 \`${sessionId.slice(0, 8)}\`。\n直接在本群发消息即可继续该会话；不需要 @ 机器人，也不需要 /resume。`,
-                },
-            }],
+            tag: 'markdown',
+            content: `已绑定 DSH 会话 \`${sessionId.slice(0, 8)}\`。\n管理员直接发言即可继续该会话；其他成员请 **@机器人** 发言。不需要 /resume。`,
+        }],
     };
 }
 
@@ -73,6 +134,14 @@ export class SessionMirror {
     allowlist;
     binders = new Map();
     pending = new Set();
+    pendingTitles = new Map();
+    pendingMessages = new Map();
+    lastSentText = new Map();
+    turnAnswered = new Map();
+    /** chatId → message_id of the operator's latest inbound message (reply anchor). */
+    lastUserMessage = new Map();
+    /** chatId → Map<openId, displayName>, refreshed on a miss (new members). */
+    memberNames = new Map();
     disposers = [];
     disposed = false;
     startedAt = 0;
@@ -129,9 +198,69 @@ export class SessionMirror {
             catch { /* teardown is best-effort */ }
         }
         this.binders.clear();
+        this.lastUserMessage.clear();
+        this.memberNames.clear();
     }
-    /** Called from FeishuBot.process BEFORE the group @ gate. Returns true when consumed. */
-    handleInbound(message) {
+    /**
+     * Resolve a speaker's display name from the group member table. A miss
+     * refreshes the cache once (someone just joined); an unreachable table
+     * degrades to an id fragment — attribution must never block an injection.
+     */
+    async displayName(chatId, openId) {
+        const cached = this.memberNames.get(chatId)?.get(openId);
+        if (typeof cached === 'string' && cached !== '')
+            return cached;
+        try {
+            const members = await this.lark.listChatMembers(chatId);
+            const table = new Map();
+            for (const member of members) {
+                if (member.name !== '')
+                    table.set(member.openId, member.name);
+            }
+            this.memberNames.set(chatId, table);
+            const fresh = table.get(openId);
+            if (typeof fresh === 'string' && fresh !== '')
+                return fresh;
+        }
+        catch (error) {
+            this.logger?.warn('dsh-feishu: mirror member lookup failed: %o', error);
+        }
+        return `成员 ${openId.replace(/^ou_/, '').slice(-4)}`;
+    }
+    /** True when the sender drives the session without an @-mention. */
+    isOperator(openId) {
+        const state = this.store.get();
+        if ((state.pairedOperators ?? []).includes(openId))
+            return true;
+        for (const id of this.allowlist) {
+            if (typeof id === 'string' && id.trim() === openId)
+                return true;
+        }
+        return false;
+    }
+    /**
+     * Gate for a NON-operator speaking in a mirror group. `mention` mode lets
+     * any group member in when they @-mention the bot; the bot id must be
+     * resolved, otherwise an @ aimed at someone else could drive the session.
+     */
+    guestAllowed(message, botOpenId) {
+        if (this.config.mirrorGuestMode !== 'mention')
+            return false;
+        if (message.chatType !== 'group')
+            return false;
+        if (message.messageType !== 'text')
+            return false;
+        if (this.store.get().chatBindings?.[message.chatId] === undefined)
+            return false;
+        if (typeof botOpenId !== 'string' || botOpenId === '')
+            return false;
+        return message.mentions.some(mention => mention.openId === botOpenId);
+    }
+    /**
+     * Called from FeishuBot.process BEFORE the pairing gate (guest mode) or
+     * right after it (operator). Returns true when consumed.
+     */
+    handleInbound(message, options = {}) {
         const state = this.store.get();
         const binding = state.chatBindings?.[message.chatId];
         const sessionId = binding?.sessionId;
@@ -141,25 +270,23 @@ export class SessionMirror {
             void this.lark.sendText(message.chatId, '本群是 DSH 会话镜像，目前只支持文本消息。');
             return true;
         }
-        if (binding !== undefined && /^(新会话|会话 )/.test(binding.title)) {
-            const snippet = message.text.trim().replace(/\s+/g, ' ').slice(0, 24);
-            const name = buildGroupName(this.config.mirrorGroupPrefix, snippet);
-            void this.lark.updateChatName(message.chatId, name).then(async (ok) => {
-                if (!ok)
-                    return;
-                const fresh = this.store.get();
-                const current = fresh.chatBindings?.[message.chatId];
-                if (current !== undefined) {
-                    await this.store.update({
-                        chatBindings: {
-                            ...(fresh.chatBindings ?? {}),
-                            [message.chatId]: { ...current, title: snippet },
-                        },
-                    });
-                }
-            }).catch(() => undefined);
-        }
-        void this.prompt(message.chatId, sessionId, message.text).catch(async (error) => {
+        if (typeof message.messageId === 'string' && message.messageId !== '')
+            this.lastUserMessage.set(message.chatId, message.messageId);
+        const text = message.text.trim();
+        const guest = options.guest === true;
+        void (async () => {
+            // Operators keep the untouched text (their desktop/DM wording is
+            // unchanged); guests are attributed so the model can tell voices
+            // apart and the group sees whose remark was taken up.
+            let outgoing = text;
+            if (guest) {
+                const name = await this.displayName(message.chatId, message.openId);
+                const quoted = text.replace(/\s+/g, ' ').slice(0, 200);
+                await this.lark.sendText(message.chatId, `👤 ${name}：${quoted}`).catch(() => undefined);
+                outgoing = `[飞书群 · ${name}] ${text}`;
+            }
+            await this.prompt(message.chatId, sessionId, outgoing);
+        })().catch(async (error) => {
             this.logger?.warn('dsh-feishu: mirror prompt failed: %o', error);
             await this.lark.sendText(message.chatId, `会话注入失败：${error instanceof Error ? error.message : String(error)}`);
         });
@@ -192,8 +319,10 @@ export class SessionMirror {
         }
         this.pending.add(sessionId);
         try {
-            const title = sessionTitle(session);
-            const groupName = buildGroupName(this.config.mirrorGroupPrefix, title);
+            const pendingTitle = this.pendingTitles.get(sessionId);
+            this.pendingTitles.delete(sessionId);
+            const title = pendingTitle ?? sessionTitle(session);
+            const groupName = buildGroupName(this.config.mirrorGroupPrefix, title, this.config.mirrorInstance);
             const chatId = await this.lark.createChatGroup(groupName, [operator]);
             if (typeof chatId !== 'string' || chatId === '') {
                 this.logger?.warn('dsh-feishu: mirror group create returned no chat_id for session %s', sessionId);
@@ -211,6 +340,7 @@ export class SessionMirror {
                 },
             });
             await this.lark.sendCard(chatId, welcomeCard(groupName, sessionId));
+            await this.flushPendingMessages(chatId, sessionId);
             this.logger?.info('dsh-feishu: mirrored session %s → chat %s (%s)', sessionId, chatId, groupName);
         }
         finally {
@@ -225,6 +355,31 @@ export class SessionMirror {
         }
         return binder;
     }
+    async renameGroup(chatId, title) {
+        const groupName = buildGroupName(this.config.mirrorGroupPrefix, title, this.config.mirrorInstance);
+        const ok = await this.lark.updateChatName(chatId, groupName);
+        if (!ok)
+            return;
+        const fresh = this.store.get();
+        const current = fresh.chatBindings?.[chatId];
+        if (current !== undefined) {
+            await this.store.update({
+                chatBindings: {
+                    ...(fresh.chatBindings ?? {}),
+                    [chatId]: { ...current, title },
+                },
+            });
+        }
+    }
+    async flushPendingMessages(chatId, sessionId) {
+        const pending = this.pendingMessages.get(sessionId);
+        if (pending === undefined || pending.length === 0)
+            return;
+        this.pendingMessages.delete(sessionId);
+        for (const text of pending) {
+            await this.lark.sendText(chatId, `👤 用户：${truncateBody(text, 4000)}`).catch(() => undefined);
+        }
+    }
     async prompt(chatId, sessionId, text) {
         const binder = this.binderFor(sessionId);
         const bound = await binder.bind(sessionId);
@@ -233,20 +388,102 @@ export class SessionMirror {
             throw new Error(`会话 ${SessionId(sessionId)} 没有可用的 agent`);
         agent.followup(createUserMessage({
             content: [{ type: 'text', text }],
-            source: { kind: 'user' },
+            source: { kind: 'user', surface: 'feishu' },
         }));
     }
-    onSessionEvent(session, event) {
-        if (this.disposed || event?.type !== 'assistant/message')
-            return;
-        const sessionId = String(session.id);
-        const chatId = this.store.get().sessionToChat?.[sessionId];
-        if (typeof chatId !== 'string' || chatId === '')
-            return;
-        const text = textOfContent(event?.data?.message?.content);
-        if (typeof text !== 'string' || text.trim() === '')
+    async sendAnswer(chatId, sessionId, text) {
+        if (this.lastSentText.get(sessionId) === text)
             return;
         const title = this.store.get().chatBindings?.[chatId]?.title ?? `会话 ${sessionId.slice(0, 8)}`;
-        void this.lark.sendCard(chatId, answerCard(title, text)).catch(() => undefined);
+        const segments = segmentAnswer(text, MAX_CARD_CHARS);
+        // Proma's group behaviour: anchor the reply to the user's last message.
+        // A reply needs a valid parent; when there is none yet (e.g. the
+        // session was driven from the desktop), fall back to a plain create.
+        const anchor = this.lastUserMessage.get(chatId);
+        for (let index = 0; index < segments.length; index += 1) {
+            const card = answerCard(title, segments[index], index + 1, segments.length);
+            let messageId;
+            if (index === 0 && typeof anchor === 'string' && anchor !== '') {
+                messageId = await this.lark.replyCard(anchor, card);
+                if (messageId === undefined) {
+                    // anchor may have been recalled / gone stale — degrade, do not lose the answer
+                    this.lastUserMessage.delete(chatId);
+                    messageId = await this.lark.sendCard(chatId, card);
+                }
+            }
+            else {
+                messageId = await this.lark.sendCard(chatId, card);
+            }
+            if (typeof messageId === 'string' && messageId !== '')
+                this.lastSentText.set(sessionId, text);
+        }
+    }
+    onSessionEvent(session, event) {
+        if (this.disposed)
+            return;
+        const sessionId = String(session.id);
+        const state = this.store.get();
+        const chatId = state.sessionToChat?.[sessionId];
+        if (event?.type === 'session/title') {
+            const title = typeof event.data?.title === 'string' ? event.data.title.trim() : '';
+            if (title === '')
+                return;
+            if (typeof chatId !== 'string' || chatId === '') {
+                this.pendingTitles.set(sessionId, title);
+                return;
+            }
+            const current = state.chatBindings?.[chatId]?.title;
+            if (current === title)
+                return;
+            void this.renameGroup(chatId, title).catch((error) => {
+                this.logger?.warn('dsh-feishu: mirror rename failed: %o', error);
+            });
+            return;
+        }
+        if (event?.type === 'user/message') {
+            this.turnAnswered.delete(sessionId);
+            const source = event.data?.source;
+            if (source?.kind !== 'user' || source?.surface === 'feishu')
+                return;
+            const text = textOfContent(event.data?.content);
+            if (typeof text !== 'string' || text.trim() === '' || text.trim().startsWith('<system-reminder>'))
+                return;
+            if (typeof chatId !== 'string' || chatId === '') {
+                const pending = this.pendingMessages.get(sessionId) ?? [];
+                pending.push(text);
+                this.pendingMessages.set(sessionId, pending);
+                return;
+            }
+            void this.lark.sendText(chatId, `👤 用户：${truncateBody(text, 4000)}`).catch(() => undefined);
+            return;
+        }
+        if (event?.type === 'assistant/message') {
+            const text = textOfContent(event?.data?.message?.content);
+            if (typeof chatId !== 'string' || chatId === '')
+                return;
+            if (typeof text !== 'string' || text.trim() === '')
+                return;
+            void this.sendAnswer(chatId, sessionId, text).then(() => {
+                this.turnAnswered.set(sessionId, true);
+            }).catch((error) => {
+                this.logger?.warn('dsh-feishu: mirror answer card failed: %o', error);
+            });
+            return;
+        }
+        if (event?.type === 'turn/end') {
+            if (typeof chatId !== 'string' || chatId === '')
+                return;
+            if (this.turnAnswered.get(sessionId) === true)
+                return;
+            const text = lastAssistantText(session);
+            if (text.trim() === '')
+                return;
+            void this.sendAnswer(chatId, sessionId, text).then(() => {
+                this.turnAnswered.set(sessionId, true);
+            }).catch((error) => {
+                this.logger?.warn('dsh-feishu: mirror turn-end card failed: %o', error);
+            });
+            return;
+        }
     }
 }
