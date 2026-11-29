@@ -661,7 +661,12 @@ export class SessionMirror {
     }
     async sendAnswer(chatId, sessionId, text) {
         if (this.lastSentText.get(sessionId) === text)
-            return;
+            return true;
+        // Claim before the first await: turn/end normally arrives while the
+        // card is still in flight, and an unclaimed send let the turn/end
+        // fallback post the same answer a second time.
+        this.lastSentText.set(sessionId, text);
+        let delivered = false;
         const title = this.store.get().chatBindings?.[chatId]?.title ?? `会话 ${sessionId.slice(0, 8)}`;
         const segments = segmentAnswer(text, MAX_CARD_CHARS);
         // Proma's group behaviour: anchor the reply to the user's last message.
@@ -683,8 +688,11 @@ export class SessionMirror {
                 messageId = await this.lark.sendCard(chatId, card);
             }
             if (typeof messageId === 'string' && messageId !== '')
-                this.lastSentText.set(sessionId, text);
+                delivered = true;
         }
+        if (!delivered && this.lastSentText.get(sessionId) === text)
+            this.lastSentText.delete(sessionId);
+        return delivered;
     }
     onSessionEvent(session, event) {
         if (this.disposed)
@@ -721,6 +729,8 @@ export class SessionMirror {
         }
         if (event?.type === 'user/message') {
             this.turnAnswered.delete(sessionId);
+            // A new turn may legitimately repeat the previous answer verbatim.
+            this.lastSentText.delete(sessionId);
             const source = event.data?.source;
             if (source?.kind !== 'user' || source?.surface === 'feishu')
                 return;
@@ -742,9 +752,12 @@ export class SessionMirror {
                 return;
             if (typeof text !== 'string' || text.trim() === '')
                 return;
-            void this.sendAnswer(chatId, sessionId, text).then(() => {
-                this.turnAnswered.set(sessionId, true);
+            this.turnAnswered.set(sessionId, true);
+            void this.sendAnswer(chatId, sessionId, text).then((delivered) => {
+                if (delivered !== true)
+                    this.turnAnswered.delete(sessionId);
             }).catch((error) => {
+                this.turnAnswered.delete(sessionId);
                 this.logger?.warn('dsh-feishu: mirror answer card failed: %o', error);
             });
             return;
@@ -757,9 +770,12 @@ export class SessionMirror {
             const text = lastAssistantText(session);
             if (text.trim() === '')
                 return;
-            void this.sendAnswer(chatId, sessionId, text).then(() => {
-                this.turnAnswered.set(sessionId, true);
+            this.turnAnswered.set(sessionId, true);
+            void this.sendAnswer(chatId, sessionId, text).then((delivered) => {
+                if (delivered !== true)
+                    this.turnAnswered.delete(sessionId);
             }).catch((error) => {
+                this.turnAnswered.delete(sessionId);
                 this.logger?.warn('dsh-feishu: mirror turn-end card failed: %o', error);
             });
             return;
