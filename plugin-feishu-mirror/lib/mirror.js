@@ -19,6 +19,11 @@
  * @-mentions a colleague (and not the bot) stays in the group. Files the group
  * sends are stored outside any project, in a dedicated area (config
  * `inboundDir`, default `<DSH home>/feishu-inbound/<session>/`).
+ *
+ * The desktop does not always announce a session as new: switching the
+ * destination folder of a new session reuses an empty session the target
+ * workspace already had. Such a session gets its group at its first user
+ * message instead (see LATE_MIRROR_WINDOW_MS).
  */
 import { join } from 'node:path';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -29,6 +34,16 @@ import { INBOUND_FAILURE_TEXT, receiveAttachment } from './receive-files.js';
 import { textOfContent, truncateBody } from './text.js';
 
 const MAX_GROUP_NAME = 60;
+/**
+ * A root session normally gets its group the moment the host announces it. The
+ * desktop can, however, start a conversation inside a session object created
+ * long before — switching the destination folder of a new session reuses an
+ * empty session the target workspace already had, without any announcement.
+ * The session's first user message is the second chance: when that first
+ * message is no older than this, the group is created right there. Sessions
+ * whose first message is older stay unmirrored (no backfill).
+ */
+const LATE_MIRROR_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** Message types the mirror turns into session input without a text body. */
 const ATTACHMENT_TYPES = new Set(['image', 'file']);
 const UNSUPPORTED_NOTICE = '本群是 DSH 会话镜像，支持文本、图片和文件消息。';
@@ -48,16 +63,64 @@ const MAX_CARD_CHARS = 3500;
 
 function sessionTitle(session) {
     const header = session?.header;
-    const raw = typeof header?.title === 'string' && header.title.trim() !== ''
-        ? header.title
-        : typeof session?.title === 'string' && session.title.trim() !== ''
-            ? session.title
-            : `新会话 ${String(session?.id ?? '').replace(/^session-/, '').slice(0, 8)}`;
-    return raw.trim();
+    if (typeof header?.title === 'string' && header.title.trim() !== '')
+        return header.title.trim();
+    if (typeof session?.title === 'string' && session.title.trim() !== '')
+        return session.title.trim();
+    const logged = loggedTitle(session);
+    if (logged !== '')
+        return logged;
+    return `新会话 ${shortSessionId(session?.id ?? '')}`;
 }
 
 function shortSessionId(id) {
     return String(id).replace(/^session-/, '').slice(0, 8);
+}
+
+/** The session's event log, or an empty array when it cannot be read. */
+function snapshotOf(session) {
+    try {
+        return typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : [];
+    }
+    catch {
+        return [];
+    }
+}
+
+/** The latest title the host announced for a session; '' when there was none. */
+function loggedTitle(session) {
+    const events = snapshotOf(session);
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+        const event = events[i];
+        if (event?.type !== 'session/title')
+            continue;
+        const title = typeof event.data?.title === 'string' ? event.data.title.trim() : '';
+        if (title !== '')
+            return title;
+    }
+    return '';
+}
+
+/** When the user first wrote to a session (ms epoch); undefined when they never did. */
+function firstUserMessageTime(session) {
+    let first;
+    for (const event of snapshotOf(session)) {
+        if (event?.type !== 'user/message' || typeof event.time !== 'number')
+            continue;
+        if (event.data?.source?.kind !== 'user' || event.data?.source?.surface === 'feishu')
+            continue;
+        if (first === undefined || event.time < first)
+            first = event.time;
+    }
+    return first;
+}
+
+/** A conversation of the user's own — not a subagent or a delegation child. */
+function isRootSession(session) {
+    const header = session?.header;
+    return header?.parentSession === undefined
+        && header?.origin !== 'subagent'
+        && (header?.delegationDepth ?? 0) === 0;
 }
 
 function buildGroupName(prefix, title, instance) {
@@ -160,6 +223,8 @@ export class SessionMirror {
     pending = new Set();
     pendingTitles = new Map();
     pendingMessages = new Map();
+    /** sessionId → final answer that arrived while the session's group was still being created. */
+    pendingAnswers = new Map();
     lastSentText = new Map();
     turnAnswered = new Map();
     /** chatId → message_id of the operator's latest inbound message (reply anchor). */
@@ -238,6 +303,9 @@ export class SessionMirror {
         this.binders.clear();
         this.lastUserMessage.clear();
         this.memberNames.clear();
+        this.pendingTitles.clear();
+        this.pendingMessages.clear();
+        this.pendingAnswers.clear();
         this.adopting = null;
         this.adoptingChats.clear();
     }
@@ -595,17 +663,36 @@ export class SessionMirror {
         }
         if (this.config.mirrorMode !== 'group')
             return;
-        const header = session?.header;
-        if (header?.parentSession !== undefined)
+        if (!isRootSession(session))
             return; // subagent / delegation child — root sessions only
-        if (header?.origin === 'subagent')
-            return;
-        if ((header?.delegationDepth ?? 0) !== 0)
-            return;
         // Ignore sessions that already existed when this router started: they
         // are backfill, not new root sessions, and would create noisy groups.
-        if (typeof header?.createdAt === 'number' && header.createdAt < this.startedAt)
+        const createdAt = session?.header?.createdAt;
+        if (typeof createdAt === 'number' && createdAt < this.startedAt)
             return;
+        await this.mirrorSession(session);
+    }
+    /**
+     * A session the host never announced as new can still be new to the user:
+     * switching the destination folder of a new session makes the desktop reuse
+     * an empty session the target workspace already had. Its first user message
+     * is the moment to give it a group.
+     */
+    lateMirrorDue(session, event) {
+        if (this.config.mirrorMode !== 'group' || this.adopting !== null)
+            return false;
+        if (!isRootSession(session))
+            return false;
+        const sessionId = String(session.id);
+        if (this.chatIdOf(sessionId) !== undefined || this.pending.has(sessionId))
+            return false;
+        // The event being delivered may not be in the log yet: it is then the
+        // first message itself.
+        const first = firstUserMessageTime(session) ?? (typeof event?.time === 'number' ? event.time : undefined);
+        return typeof first === 'number' && Date.now() - first <= LATE_MIRROR_WINDOW_MS;
+    }
+    /** Create the mirror group of an unmirrored root session and bind it. */
+    async mirrorSession(session) {
         const sessionId = String(session.id);
         const state = this.store.get();
         if (typeof state.sessionToChat?.[sessionId] === 'string')
@@ -618,12 +705,13 @@ export class SessionMirror {
             return;
         }
         this.pending.add(sessionId);
+        let chatId;
         try {
             const pendingTitle = this.pendingTitles.get(sessionId);
             this.pendingTitles.delete(sessionId);
             const title = pendingTitle ?? sessionTitle(session);
             const groupName = buildGroupName(this.config.mirrorGroupPrefix, title, this.config.mirrorInstance);
-            const chatId = await this.lark.createChatGroup(groupName, [operator]);
+            chatId = await this.lark.createChatGroup(groupName, [operator]);
             if (typeof chatId !== 'string' || chatId === '') {
                 this.logger?.warn('dsh-feishu: mirror group create returned no chat_id for session %s', sessionId);
                 return;
@@ -645,7 +733,14 @@ export class SessionMirror {
         }
         finally {
             this.pending.delete(sessionId);
+            if (typeof chatId !== 'string' || chatId === '')
+                this.pendingAnswers.delete(sessionId);
         }
+        // The answer may have landed while the group was still being created.
+        const answer = this.pendingAnswers.get(sessionId);
+        this.pendingAnswers.delete(sessionId);
+        if (typeof answer === 'string' && answer.trim() !== '')
+            this.postAnswer(chatId, sessionId, answer);
     }
     binderFor(sessionId) {
         let binder = this.binders.get(sessionId);
@@ -733,6 +828,16 @@ export class SessionMirror {
             this.lastSentText.delete(sessionId);
         return delivered;
     }
+    /** Post a final answer to the session's group; a turn that is not delivered stays open for the turn/end fallback. */
+    postAnswer(chatId, sessionId, text) {
+        void this.sendAnswer(chatId, sessionId, text).then((delivered) => {
+            if (delivered !== true)
+                this.turnAnswered.delete(sessionId);
+        }).catch((error) => {
+            this.turnAnswered.delete(sessionId);
+            this.logger?.warn('dsh-feishu: mirror answer card failed: %o', error);
+        });
+    }
     onSessionEvent(session, event) {
         if (this.disposed)
             return;
@@ -773,10 +878,16 @@ export class SessionMirror {
             const source = event.data?.source;
             if (source?.kind !== 'user' || source?.surface === 'feishu')
                 return;
+            const unbound = typeof chatId !== 'string' || chatId === '';
+            if (unbound && this.lateMirrorDue(session, event)) {
+                void this.mirrorSession(session).catch((error) => {
+                    this.logger?.warn('dsh-feishu: late mirror failed: %o', error);
+                });
+            }
             const text = textOfContent(event.data?.content);
             if (typeof text !== 'string' || text.trim() === '' || text.trim().startsWith('<system-reminder>'))
                 return;
-            if (typeof chatId !== 'string' || chatId === '') {
+            if (unbound) {
                 const pending = this.pendingMessages.get(sessionId) ?? [];
                 pending.push(text);
                 this.pendingMessages.set(sessionId, pending);
@@ -787,36 +898,40 @@ export class SessionMirror {
         }
         if (event?.type === 'assistant/message') {
             const text = textOfContent(event?.data?.message?.content);
-            if (typeof chatId !== 'string' || chatId === '')
+            const answer = typeof text === 'string' && text.trim() !== '' ? text : '';
+            if (typeof chatId !== 'string' || chatId === '') {
+                // The group may still be in the making (late mirror): keep the
+                // answer until the binding lands.
+                if (answer !== '' && this.pending.has(sessionId)) {
+                    this.pendingAnswers.set(sessionId, answer);
+                    this.turnAnswered.set(sessionId, true);
+                }
                 return;
-            if (typeof text !== 'string' || text.trim() === '')
+            }
+            if (answer === '')
                 return;
             this.turnAnswered.set(sessionId, true);
-            void this.sendAnswer(chatId, sessionId, text).then((delivered) => {
-                if (delivered !== true)
-                    this.turnAnswered.delete(sessionId);
-            }).catch((error) => {
-                this.turnAnswered.delete(sessionId);
-                this.logger?.warn('dsh-feishu: mirror answer card failed: %o', error);
-            });
+            this.postAnswer(chatId, sessionId, answer);
             return;
         }
         if (event?.type === 'turn/end') {
-            if (typeof chatId !== 'string' || chatId === '')
+            if (typeof chatId !== 'string' || chatId === '') {
+                if (this.pending.has(sessionId) && this.turnAnswered.get(sessionId) !== true) {
+                    const text = lastAssistantText(session);
+                    if (text.trim() !== '') {
+                        this.pendingAnswers.set(sessionId, text);
+                        this.turnAnswered.set(sessionId, true);
+                    }
+                }
                 return;
+            }
             if (this.turnAnswered.get(sessionId) === true)
                 return;
             const text = lastAssistantText(session);
             if (text.trim() === '')
                 return;
             this.turnAnswered.set(sessionId, true);
-            void this.sendAnswer(chatId, sessionId, text).then((delivered) => {
-                if (delivered !== true)
-                    this.turnAnswered.delete(sessionId);
-            }).catch((error) => {
-                this.turnAnswered.delete(sessionId);
-                this.logger?.warn('dsh-feishu: mirror turn-end card failed: %o', error);
-            });
+            this.postAnswer(chatId, sessionId, text);
             return;
         }
     }

@@ -42,6 +42,13 @@
 > group only `/status`, `/new` and `/stop` are recognised (`/new` and `/stop` are
 > operator-only). `groupChatCwd` sets the session's working directory; the model is the
 > phone's stored default, else the DSH settings default.
+>
+> **Sessions no creation event was sent for**: when the desktop app is told to create a
+> session in another workspace, it may reuse an empty session that already existed there
+> instead of creating one — no `session/created` goes out and no group would appear. Such a
+> session now gets its mirror group on its **first user message**, named after the session
+> title; answers that arrive while the group is being created are posted once it exists.
+> A session whose first message is older than seven days is not backfilled.
 
 > [English](README.md) | [简体中文](README.zh.md)
 

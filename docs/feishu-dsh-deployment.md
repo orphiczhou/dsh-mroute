@@ -270,7 +270,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 镜像群原先和管理私聊一样过管理员白名单闸（`decidePairing`）：不在 `operators` 里的群成员发言被静默丢弃，@机器人也无效。新增 `mirrorGuestMode`（默认 `"mention"`）：非白名单成员在**镜像群内 @机器人**即注入，注入文本带 `[飞书群 · <姓名>]` 前缀，群内回显 `👤 <姓名>：…`；不 @ 不注入，且不进入管理命令流（`/stop`、`/resume` 不可用）。姓名经 `im.chatMembers.get` 解析并按群缓存。详见 [feishu-mirror-multi-user.md](feishu-mirror-multi-user.md)（根因、方案对比、实测证据）。
 
-当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.30`。
+当前安装版本 `@local/dsh-feishu-mirror@0.19.0-mirror.31`。
 
 ### 8.2 镜像群附件：`feishu_send` 工具（2026-11-29 冒烟通过）
 
@@ -316,7 +316,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 **待办**：四节点同步 mirror.29（需各 app 开 `im:resource`）。
 
-### 8.5 重复回复卡：根因与修复（mirror.29，2026-11-29，待重启生效）
+### 8.5 重复回复卡：根因与修复（mirror.29，2026-11-29 实现；12-01 09:20 重启后已运行，未专门实测）
 
 **现象**：自 mirror.16 起多次出现「一轮回答两张内容完全相同的卡」。读回核对（`tmp/read-msg-content.mjs`）：21:17:50、21:39:54、21:50:40 三对卡片逐字节相同（如 `om_x100b7ff695c1cca4df0a92a70a8ee8f` 与 `om_x100b7ff695c1bca0c42e9a81e3e1282`，均 640 字符）；而 21:58 那一轮两张卡内容不同（「收到：先做图…」与最终交付说明），属于正常的分段回复。
 
@@ -339,7 +339,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 **验证**：单测 `test/mirror-group-chat.test.mjs`（接管与路由、cwd/selection 解析链、可受理矩阵、在途去重、失败丢弃、无默认模型拒绝、接入期间无关会话仍被镜像、命令、标题不改群名）全过；既有五组测试无回归。**重启后的实测步骤**：把机器人拉进一个普通群 → 管理员直接发一句（或成员 @机器人）→ 群里出现接入提示、助手回复回本群 → 发图/文件 → `/status`；核对该群的会话 id 与私聊 `/resume` 绑定的会话不同、镜像群行为不变。
 
-### 8.6 两项行为调整：管理员 @同事不进会话、收到的文件放独立区域（mirror.30，2026-11-29 实现，待重启生效）
+### 8.6 两项行为调整：管理员 @同事不进会话、收到的文件放独立区域（mirror.30，2026-11-29 实现；12-01 09:20 重启后已运行，未专门实测）
 
 **起因**（均来自 11-29 晚在群 `DSH-DSH-Laptop-用harness方法论分析废纸壳降价` 的实测）：
 
@@ -353,6 +353,24 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 - 迁移：工作区里已有的两份真实文件（`2026年度IMS内部監査　監査所見一覧.xlsx`、`nano-banana-40f2abbb.jpg`）已移到 `C:\Users\sir_c\.dsh\feishu-inbound\6c9d02db\`，工作区的 `feishu-inbound/` 目录已删除；`.gitignore` 加了 `feishu-inbound/` 兜底。
 
 **验证**：`node --check` 通过；七组测试全过——`mirror-guest`（新增：@同事不注入/不回显/不记锚点、@同事且 @机器人照常注入、`botId` 未解析不跳过、`start()` 取号成功与失败两例、`inboundRoot` 落盘路径在独立区域而非会话 cwd）、`receive-files` 16（新增：`message.inboundDir` 优先、cwd 下连目录都不建、`inboundDir()` 三种取值）、`send-files` 7、`rich-text` 6、`mirror-group-chat`、`mirror-answer`、`bot-open-id` 5；另用 profile 里真实的 schemastery 3.19.0 跑 `tmp/check-config.mjs`：`inboundDir` 默认空、自定义值 trim、未知键仍被拒。**重启后的实测**：群里 @ 某位同事说一句话（不 @机器人）→ 会话无新轮次、群里无卡；再发一句同时 @机器人 → 照常；发一个文件 → 注入文本里的路径在 `C:\Users\sir_c\.dsh\feishu-inbound\<会话>\` 下，工作区不再出现 `feishu-inbound/`。
+
+### 8.7 漏建的镜像群在首条消息时补建（mirror.31，2026-12-03 实现，待重启生效）
+
+**起因**（12-03 10:36 用户报告：「建了两个新会话，只有一个同步出镜像群」，两次操作的差别是第二次在「新建会话」时把目的目录切到了另一个工作区）：
+
+- 没有同步的那个会话 `session-cacee741-f29a-4bbc-bf61-b48546a2653d`（标题「评估TREE harness改进意见」，cwd `D:\Codes\dsh-tree-harness`）日志头 `createdAt: 1794638500447` = **2026-11-14 14:41:40**——它是目标工作区里早就存在的一个空会话；12-03 10:30:59 `session/end-seed`，10:32:26 才开始第一回合。⇒ 桌面端改目的目录后**没有新建会话，而是复用了旧空会话**，全程没有 `session/created`。
+- 多出来的那个群 `DSH-DSH-Laptop-新会话 8993a0b3`（`oc_3dec10ad9ac4fe74e3d0ce9395f3849d`）对应 `session-8993a0b3-a8cc-4769-a040-4b393cdba7e7`：10:30:54 在 `D:\桌面\元方法论` 下创建、只有 4 条策略记录、没有任何用户消息——是点「新建会话」时立刻生成的**空草稿**，它触发了 `session/created` 所以有群。
+- 插件此前只在 `session/created` 时建群，于是复用的旧会话永远没有群。
+
+**实现**（`plugin-feishu-mirror/lib/mirror.js`）：
+
+- 建群主体抽成 `mirrorSession(session)`（查重 → 取管理员 open_id → 建群 → 写 `chatBindings` / `sessionToChat` → 欢迎卡 → 补发等着的用户消息），`session/created` 与新增的补建时机都走它。
+- 补建时机：未绑定的**根会话**收到 `user/message`（`source.kind === 'user'`、来源不是飞书）且该会话**首条用户消息距今不超过 7 天**（`LATE_MIRROR_WINDOW_MS`；事件尚未入日志时以事件自身时间为准）→ 立即补建。首句更早的老会话不补建，避免给历史会话批量建群。
+- 群名：`sessionTitle()` 依次取 `header.title` → `session.title` → 日志里宿主通告过的 `session/title`（`loggedTitle`）→ 占位 `新会话 <id 前 8 位>`。复用的旧会话多半已有标题，所以群名直接是会话标题。
+- 建群期间到达的助手回答暂存到 `pendingAnswers`，绑定后补发一次；`turn/end` 兜底沿用同一去重键（`lastSentText` / `turnAnswered`），不会重复出卡。建群失败则不绑定、用户消息留在 `pendingMessages` 待下次、暂存回答丢弃。
+- 不触发的情况：已绑定、`session/created` 建群在途（`pending`）、正在为普通群铸造会话（`adopting`）、子代理/委派子会话、`mirrorMode` 非 `group`、来自飞书群自身的消息。
+
+**验证**：`node --check` 通过；新增 `test/mirror-late.test.mjs`（群名取通告标题与占位；报告的场景——旧空会话第二句触发建群、群名 `DSH-Laptop-评估TREE harness改进意见`、绑定落盘、等待的用户消息补发一次、欢迎卡与暂存回答共 2 张；事件尚未入日志时以事件时间判定；8 天前的首句不补建；已绑定/子会话/委派子会话/模式关闭/飞书来源/普通群铸造中六种不触发；建群失败的收尾；`session/created` 路径的新旧过滤不变）全部通过；既有七组测试无回归。**重启后的实测**：在「评估TREE harness改进意见」会话里再发一句话 → 飞书出现 `DSH-DSH-Laptop-评估TREE harness改进意见` 群，这句话以 `👤 用户：…` 出现在群里，助手回复回群；之后再做一次「新建会话后改目的目录」，确认新会话第一句话时就建群。空草稿群 `DSH-DSH-Laptop-新会话 8993a0b3` 可手工解散或保留，不影响功能。
 
 ## 9. LAN 集群部署（2026-11-22 完成）
 
