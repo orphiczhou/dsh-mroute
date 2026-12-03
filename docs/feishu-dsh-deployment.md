@@ -354,7 +354,7 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 
 **验证**：`node --check` 通过；七组测试全过——`mirror-guest`（新增：@同事不注入/不回显/不记锚点、@同事且 @机器人照常注入、`botId` 未解析不跳过、`start()` 取号成功与失败两例、`inboundRoot` 落盘路径在独立区域而非会话 cwd）、`receive-files` 16（新增：`message.inboundDir` 优先、cwd 下连目录都不建、`inboundDir()` 三种取值）、`send-files` 7、`rich-text` 6、`mirror-group-chat`、`mirror-answer`、`bot-open-id` 5；另用 profile 里真实的 schemastery 3.19.0 跑 `tmp/check-config.mjs`：`inboundDir` 默认空、自定义值 trim、未知键仍被拒。**重启后的实测**：群里 @ 某位同事说一句话（不 @机器人）→ 会话无新轮次、群里无卡；再发一句同时 @机器人 → 照常；发一个文件 → 注入文本里的路径在 `C:\Users\sir_c\.dsh\feishu-inbound\<会话>\` 下，工作区不再出现 `feishu-inbound/`。
 
-### 8.7 漏建的镜像群在首条消息时补建（mirror.31，2026-12-03 实现，待重启生效）
+### 8.7 漏建的镜像群在首条消息时补建（mirror.31，2026-12-03 实现并实测通过）
 
 **起因**（12-03 10:36 用户报告：「建了两个新会话，只有一个同步出镜像群」，两次操作的差别是第二次在「新建会话」时把目的目录切到了另一个工作区）：
 
@@ -371,6 +371,8 @@ export function apply(ctx, config) { ctx.plugin(McpClient, config); }
 - 不触发的情况：已绑定、`session/created` 建群在途（`pending`）、正在为普通群铸造会话（`adopting`）、子代理/委派子会话、`mirrorMode` 非 `group`、来自飞书群自身的消息。
 
 **验证**：`node --check` 通过；新增 `test/mirror-late.test.mjs`（群名取通告标题与占位；报告的场景——旧空会话第二句触发建群、群名 `DSH-Laptop-评估TREE harness改进意见`、绑定落盘、等待的用户消息补发一次、欢迎卡与暂存回答共 2 张；事件尚未入日志时以事件时间判定；8 天前的首句不补建；已绑定/子会话/委派子会话/模式关闭/飞书来源/普通群铸造中六种不触发；建群失败的收尾；`session/created` 路径的新旧过滤不变）全部通过；既有七组测试无回归。**重启后的实测**：在「评估TREE harness改进意见」会话里再发一句话 → 飞书出现 `DSH-DSH-Laptop-评估TREE harness改进意见` 群，这句话以 `👤 用户：…` 出现在群里，助手回复回群；之后再做一次「新建会话后改目的目录」，确认新会话第一句话时就建群。空草稿群 `DSH-DSH-Laptop-新会话 8993a0b3` 可手工解散或保留，不影响功能。
+
+**实测通过（2026-12-03 11:24）**：安装时宿主报 `application: applied`，锁文件在 10:52:28 被同一进程（PID 27276）重新写入——插件实例已被热重载，**这次没有重启 DSH**。用户在「评估TREE harness改进意见」会话里发了一句「当前进展？」，飞书随即出现群 `DSH-DSH-Laptop-评估TREE harness改进意见`（`oc_87d4343a06a6b8240c8bd0fb1a06943c`）：11:24:36 建群（两条系统消息）→ 11:24:37 欢迎卡 + `👤 用户：当前进展？` → 11:25:04 助手回复卡**一张**（重复卡修复同时在真实场景生效）。state 新增绑定 `oc_87d4343a… → session-cacee741…`（共 14 条）。群名取的是宿主通告过的会话标题，不是占位名。核对脚本：`tmp/list-mirror-state.mjs`、`tmp/mirror-group-members.mjs <chatId> 20`、`tmp/e0-reply-anchor.mjs <chatId> 20`、`tmp/session-turns.mjs <sessionId> 4`。
 
 ## 9. LAN 集群部署（2026-11-22 完成）
 
