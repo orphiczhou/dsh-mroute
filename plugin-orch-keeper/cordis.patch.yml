@@ -1,0 +1,30 @@
+# @local/dsh-orch-keeper — bundle patch
+#
+# 插入 Host 插件行（id 全局唯一）。config 原样进入 index.js 的 apply(ctx, config)。
+# 本插件不导出 schemastery Config，采用手写校验（与宿主外部 bundle 不能 import @deepseek-ai/* 的事实一致）。
+#
+# storageDir   keeper 自己的数据根（playbooks/、composed/、guard.log.jsonl）。
+# flowDataDir  流程引擎的 journal 根；keeper_learn 用它按 runId 定位 <flowDataDir>/runs/<runId>.jsonl。
+# maxNodes     keeper_compose 允许生成/校验的节点上限（流程引擎自身另有上限）。
+# guard        ctx.tools.guard 硬门：dry-run 只记录，enforce 真拒绝。
+- insert:
+    - id: orch-keeper
+      name: '@local/dsh-orch-keeper'
+      config:
+        storageDir: 'C:/Users/sir_c/.dsh/profiles/desktop/orch-keeper-data'
+        flowDataDir: 'D:/Codes/DSH动态流程引擎插件/.dsh-flow'
+        maxNodes: 12
+        maxRunMs: 600000
+        nodeTimeoutMs: 180000
+        guard:
+          enabled: true
+          mode: enforce
+          rules:
+            - id: no-recursive-delete
+              tool: pwsh
+              argsRegex: 'Remove-Item[^\n]*-(Recurse|r)\b'
+              reason: '禁止递归删除文件/目录（keeper 硬门）'
+            - id: no-force-push
+              tool: pwsh
+              argsRegex: 'git\s+push\b[^\n]*--force'
+              reason: '禁止强推远端（keeper 硬门）'
