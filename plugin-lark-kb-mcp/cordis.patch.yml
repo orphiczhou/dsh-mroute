@@ -1,0 +1,30 @@
+- insert:
+    - id: lark-kb-wrapper
+      name: '@local/lark-kb-mcp'
+      config:
+        serverName: lark-kb
+        transport: stdio
+        command: 'C:\Program Files\nodejs\node.exe'
+        args:
+          - 'C:\Users\sir_c\.dsh\mcp\lark-mcp\node_modules\@larksuiteoapi\lark-mcp\dist\cli.js'
+          - mcp
+          - '-t'
+          - 'bitable.v1.app.create,bitable.v1.appTable.create,bitable.v1.appTable.patch,bitable.v1.appTable.delete,bitable.v1.appTable.list,bitable.v1.appTableField.list,bitable.v1.appTableField.create,bitable.v1.appTableRecord.create,bitable.v1.appTableRecord.update,bitable.v1.appTableRecord.search,bitable.v1.appTableRecord.batchCreate,docx.builtin.import,docx.v1.document.rawContent,drive.v1.permissionMember.create,wiki.v2.space.getNode'
+          - '-l'
+          - zh
+          - '-c'
+          - snake
+          - '--token-mode'
+          - tenant_access_token
+        env:
+          APP_ID: '${credential:DSH_FEISHU_APP_ID}'
+          APP_SECRET: '${credential:DSH_FEISHU_APP_SECRET}'
+          LARK_DOMAIN: 'https://open.feishu.cn'
+        expandTemplates: true
+        toolCallTimeoutMs: 60000
+        failOnStartupError: false
+        reconnect:
+          enabled: true
+          initialDelayMs: 500
+          maxDelayMs: 30000
+          maxAttempts: 10
