@@ -1,0 +1,7 @@
+# personal-core bundle：insert 一行 Host row（模板形态，见 asar skills/dsh-doc/references/host-plugin.md）。
+# 所有行为配置（assistant_workspace / identity_scope / memory_boot_chars / max_recall）由 Config schema
+# default 承载（lib/config-schema.js）；此处不重复内联。
+- insert:
+    - id: personal-core
+      name: '@local/dsh-personal-core'
+      config: {}

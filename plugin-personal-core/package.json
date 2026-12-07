@@ -1,0 +1,53 @@
+{
+  "name": "@local/dsh-personal-core",
+  "version": "0.2.0-p1.0",
+  "private": true,
+  "description": "Personal chief-of-staff core for DeepSeek Harness: persona injection in a dedicated assistant workspace, cross-session project registry, goals, subagent dispatch and memory.",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/",
+    "persona/",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.2.1-rc.3"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.19.0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "persona",
+    "memory",
+    "projects",
+    "zh-cn"
+  ],
+  "scripts": {
+    "check": "node --check client.js && node --check index.js && node --check lib/config-schema.js && node --check lib/paths.js && node --check lib/assistant-scope.js && node --check lib/persona.js && node --check lib/projects.js && node --check lib/memory.js && node --check lib/format.js && node --check lib/chat/session.js && node --check lib/chat/events.js && node --check lib/tools/project.js && node --check lib/tools/goal.js && node --check lib/tools/run.js && node --check lib/tools/memory.js && node --check lib/tools/brief.js && node --check lib/tools/ui.js && node --check lib/ui/index.js && node --check lib/ui/launch.js && node --check lib/ui/service.js && node --check lib/ui/helper.cjs && node --check lib/ui/preload.cjs",
+    "selfcheck": "node --test selfcheck/*.test.mjs"
+  }
+}
