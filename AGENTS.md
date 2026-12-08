@@ -82,7 +82,7 @@
 
 ## 7. 当前状态速览（2026-12-08）
 
-- **主项目**：`plugin-mroute` **0.13.0-m4.13**，`npm run check` exit 0、`selfcheck 199/199`；能力档位按统一模型名手工维护（`model_ratings` 六维 + `none`），评测体系 `formal/2` 冻结存档（七模型 52/52 级证据见 `docs/13-model-eval-report-formal2.md`）。
+- **主项目**：`plugin-mroute` **0.14.0-m4.14**，`npm run check` exit 0、`selfcheck 204/204`；`mroute_dispatch_plan` 增模型优先视图（`view=both|models|channels`，deepseek-flash 多渠道归并、单渠道模型也列出；渠道项带 `state=ok|warn|closed` 与组级 `dispatchable`，文本 `(#N⛔)`/`(#N⚠)`/行首 `⛔ `；M4.14 证据 devlog §28/§28.5）。**状态标记的真机视觉复核待 DSH 重启**（`set_bundle` 回 `restart-required（unmanaged-plugin）`，当前宿主仍是旧 bundle）；能力档位按统一模型名手工维护（`model_ratings` 六维 + `none`），评测体系 `formal/2` 冻结存档（七模型 52/52 级证据见 `docs/13-model-eval-report-formal2.md`）。
 - **当前动态推荐序列**（`mroute_dispatch_plan` 真机，7/7 渠道机读可用、策略 `by_tier`）：
 
   | # | 渠道 / 建议模型 | 类型·档位·优先级 | 机读额度 |

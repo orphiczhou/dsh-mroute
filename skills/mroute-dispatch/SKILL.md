@@ -18,8 +18,8 @@ mroute 是 DSH 的模型路由**建议**插件：把已登记渠道按财务优�
 
 ## 二、三步流程
 
-1. **先查**：调 `mroute_dispatch_plan`（可选 `need` / `limit` / `channel_type`；无参即可用于一般派遣）。
-2. **照抄**：按返回顺序，把第 1 行的 `provider` / `model` 填进派遣参数的 `assignee{provider,model}`；**同时显式给思考等级**——`subagent`/`subagent_fork` 用顶层 `reasoning_effort`，`tree_dispatch` 用 `assignee.effort`。不给就丢父级 effort（机制见 §5.1）。
+1. **先查**：调 `mroute_dispatch_plan`（可选 `need` / `limit` / `channel_type` / `view`；无参即可用于一般派遣）。返回分两段：**先「按统一模型名」**（同一模型在多个渠道可用时按渠道推荐序列出），**后渠道表**（可直接粘贴 assignee 的 provider/model 对）。只想看一段时用 `view: "models"` 或 `view: "channels"`。
+2. **照抄**：按渠道表顺序，把第 1 行的 `provider` / `model` 填进派遣参数的 `assignee{provider,model}`；**同时显式给思考等级**——`subagent`/`subagent_fork` 用顶层 `reasoning_effort`，`tree_dispatch` 用 `assignee.effort`。不给就丢父级 effort（机制见 §5.1）。
 3. **降级**：被宿主策略门拒绝 → 换清单下一项；**全部被拒则省略 `assignee`**，让子会话继承父路由（此时反而会继承父 effort，见 §5.1）。
 
 要点：
@@ -45,6 +45,20 @@ mroute 是 DSH 的模型路由**建议**插件：把已登记渠道按财务优�
 - 新鲜度：距今 ≤300s 显示「新鲜（≤5 分钟）」；更旧显示「偏旧（>5 分钟，建议重查；距今 Ns）」。
 
 完整排序（全序，见 `plugin-mroute/lib/ranking.js:34-44`）：`livecheck=unknown` 全局沉底 → 动态 `tight` 沉底 → `channel_type`（monthly > voucher > prepaid）→ `tier`（overseas_sota > domestic_sota > bulk）→ `priority` 降序 → `id` 字典序。
+
+### 3.1 模型优先段（M4.14，默认渲染在渠道表之前）
+
+```
+按统一模型名（模型 → 可用渠道，按推荐序）
+- deepseek-flash [coding:excellent … orchestration:excellent] : opencode(#2)→deepseek-v4.1-flash, deepseek-official(#3)→deepseek-flash
+- claude-fable-5-2 : opencodegosota(#6⛔)→claude-fable-5-2
+```
+
+- 一行 = 一个**统一模型名**（`model_aliases` 归并后的规范名）；组序 = 该模型最优渠道的推荐位次；组内按 `(#N)` 升序。
+- **单渠道模型也会列出**（与 `model_route_query` 模型归并视图「≥2 渠道才列」的降噪规则不同——派遣视角要给全貌）。
+- 渠道引用 `(#N⛔)` = 该渠道被 SOTA 额度门关闭；`(#N⚠)` = 该渠道有告警（disabled / 动态沉底 / 提示）；**行首 `⛔ `** = 该模型所有渠道都关闭（结构化 `models[].dispatchable=false`，别派）。
+- 组名后 `[coding:… vision:…]` 是六维档位；无登记则整段不显示（≠ `none`）。
+- 传 `need` 时只留「至少一个渠道满足」的组，渠道引用末尾给 `fit=/min=`；`meta.need_filtered_models` 是被滤掉的组数。
 
 ## 四、need 六维（AND 语义）
 
@@ -90,7 +104,7 @@ const inheritParentReasoningEffort = providerRouteDefaults === void 0 && !hasDel
 
 | 工具 | 用途 | 关键入参 |
 |---|---|---|
-| `mroute_dispatch_plan` | 派遣前预检清单（首选） | `need` / `limit`(1..10) / `channel_type` |
+| `mroute_dispatch_plan` | 派遣前预检清单（首选） | `need` / `limit`(1..10) / `channel_type` / `view`(models\|channels\|both，默认 both) |
 | `model_route_query` | 完整诊断表（routes/归并视图/告警） | `need` / `tier_min` / `capability` / `exclude_degraded` |
 | `model_route_sync_models` | 同步渠道模型目录 | `apply`（默认 false，dry-run） |
 | `model_route_alias_suggest` | 跨渠道模型归并建议 | `apply`（默认 false，dry-run） |

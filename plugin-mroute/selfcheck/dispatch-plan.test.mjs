@@ -14,7 +14,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readRegistry } from '../lib/registry.js'
 import { createRouteQueryTool } from '../lib/tool-query.js'
-import { createDispatchPlanTool, renderDispatchPlan, TOOL_NAME } from '../lib/tool-dispatch-plan.js'
+import { createDispatchPlanTool, renderDispatchPlan, buildModelsView, TOOL_NAME } from '../lib/tool-dispatch-plan.js'
 import { normalizeQuotaSnapshot } from '../lib/quota-view.js'
 import os from 'node:os'
 
@@ -193,9 +193,9 @@ test('§6 models 空渠道：提示补 model 或先跑 model_route_sync_models',
   assert.ok(xiaomi.warnings.some((w) => w.includes('model_route_sync_models')), `实际 warnings: ${JSON.stringify(xiaomi.warnings)}`)
 })
 
-test('§7 文本渲染：4 头（数据行必在）+ limit 行 + 3 脚；图标按 state/display 重算', async () => {
+test('§7 文本渲染（view=channels 等价 M4.13）：4 头 + limit 行 + 3 脚；图标按 state/display 重算', async () => {
   const plan = await dispatchTool({ quota: quotaStateOf({ ageSeconds: 60 }) }).execute({ need: { coding: 'excellent' }, limit: 3 }, EXEC)
-  const text = renderDispatchPlan(plan)
+  const text = renderDispatchPlan(plan, 'channels')
   const lines = text.split('\n')
   assert.match(lines[0], /^派发预检 · dispatch preflight（.*Z）$/)
   assert.match(lines[1], /^数据：quota 快照 .* · 新鲜（≤5 分钟） · 1\/5 渠道机读可用$/)
@@ -269,4 +269,176 @@ test('§9 effort 策略三态（M4.12）：uniform_high 默认 / by_tier 按档�
   assert.equal(bogus.effort_policy, 'uniform_high')
   assert.ok(bogus.channels.every((row) => row.effort === 'high'))
   assert.ok(bogus.notes.some((n) => n.includes('dispatch_effort_policy 值非法（"always"），已按 uniform_high 处理')), `实际 notes: ${JSON.stringify(bogus.notes)}`)
+})
+
+// ---------------------------------------------------------------- M4.14 增量：模型优先视图
+// 覆盖任务书 §3.2/§3.3：分组与排序、单渠道模型、need 过滤与 meta.need_filtered_models、
+// 状态标记（closed/warn/ok）与组级 dispatchable、view 三态渲染等价性、view 闭集与 schema。
+
+/** 渠道表顺序（与 §1 断言一致）。 */
+const POOL_ORDER = ['zai-coding-cn', 'opencode-go', 'deepseek-official', 'deepseek-account', 'xiaomi']
+
+/** 合成「已排序渠道行」：与 execute 的 routes 同形（buildModelsIndex 只用 channel_id/models/channel_type/tier/priority）。 */
+function poolOf(order = POOL_ORDER) {
+  return order.map((id, index) => ({
+    channel_id: id,
+    provider: id,
+    models: [...CHANNEL_MODELS[id]],
+    ...CHANNEL_META[id],
+    rank: index + 1,
+  }))
+}
+
+/** 与 pool 等长的渠道表行（buildModelsView 只读 sota_closed / warnings / effort）。 */
+function rowsOf(pool, overridesById = {}) {
+  return pool.map((route) => ({ warnings: [], effort: 'high', ...(overridesById[route.channel_id] ?? {}) }))
+}
+
+function groupOf(models, canonical) {
+  return models.find((group) => group.canonical === canonical)
+}
+
+test('§10 模型视图分组与排序（M4.14 §3.2）：多渠道归并 / 单渠道也列 / 组序=最小 rank 升序→canonical 字典序', () => {
+  const registry = registryOf()
+  const pool = poolOf()
+  const { models, needFiltered } = buildModelsView(pool, rowsOf(pool), null, registry, registry.model_ratings)
+
+  assert.equal(needFiltered, 0, '不传 need 不过滤')
+  assert.deepEqual(models.map((group) => group.canonical), [
+    'glm-5.3', 'glm-5.3-flash', 'glm-5.3-highspeed',
+    'deepseek-flash', 'longcat-2.0', 'longcat-2.5-preview-free', 'mimo-v2.6-flash', 'qwen3.8-flash',
+    'deepseek-v4-pro',
+    'mimo-v2.6-pro',
+  ], 'rank1 组按 canonical 升序 → rank2 组 → rank3 → rank5')
+
+  // 多渠道归并：deepseek-flash = opencode-go(#2, alias deepseek-v4.1-flash) + 两个 deepseek 渠道(#3/#4)
+  const dsFlash = groupOf(models, 'deepseek-flash')
+  assert.deepEqual(dsFlash.channels.map((entry) => [entry.channel_id, entry.rank, entry.model]), [
+    ['opencode-go', 2, 'deepseek-v4.1-flash'],
+    ['deepseek-official', 3, 'deepseek-flash'],
+    ['deepseek-account', 4, 'deepseek-flash'],
+  ], '组内渠道按 rank 升序，透出渠道原始模型 id')
+  assert.equal(dsFlash.dispatchable, true)
+  assert.ok(dsFlash.channels.every((entry) => entry.state === 'ok' && entry.effort === 'high'))
+  assert.equal('fit' in dsFlash.channels[0], false, '不传 need 不发 fit')
+  assert.equal(JSON.stringify(dsFlash.ratings).includes('excellent'), true, '带六维档位')
+
+  // 单渠道模型也列出（M4.14 与 models_index「≥2 渠道」降噪规则不同）
+  assert.deepEqual(groupOf(models, 'glm-5.3').channels.map((entry) => entry.channel_id), ['zai-coding-cn'])
+  assert.deepEqual(groupOf(models, 'mimo-v2.6-pro').channels.map((entry) => entry.channel_id), ['xiaomi'])
+
+  // 无档位组省略 ratings 键（不发空对象）
+  assert.equal('ratings' in groupOf(models, 'longcat-2.0'), false)
+
+  // 渠道项 rank/effort 与渠道表同源
+  const plan = undefined
+  assert.equal(plan, undefined)
+})
+
+test('§11 need 过滤与 meta 计数（M4.14 §3.2）：只留满足组 + 渠道项 fit/min + needFiltered', async () => {
+  const registry = registryOf()
+  const pool = poolOf()
+  const { models, needFiltered } = buildModelsView(pool, rowsOf(pool), { coding: 'excellent' }, registry, registry.model_ratings)
+  assert.deepEqual(models.map((group) => group.canonical), ['glm-5.3', 'glm-5.3-highspeed', 'deepseek-flash'])
+  assert.equal(needFiltered, 7, '10 组中 7 组无渠道满足 coding:excellent')
+  for (const group of models) {
+    assert.ok(group.channels.every((entry) => typeof entry.fit === 'number' && typeof entry.min === 'number'))
+    assert.equal(group.channels[0].fit, 3)
+    assert.equal(group.channels[0].min, 0)
+  }
+
+  // execute 面：meta.need_filtered_models 与 models[] 同源
+  const plan = await dispatchTool().execute({ need: { coding: 'excellent' } }, EXEC)
+  assert.deepEqual(plan.models.map((group) => group.canonical), ['glm-5.3', 'glm-5.3-highspeed', 'deepseek-flash'])
+  assert.deepEqual(plan.meta, { need_filtered_models: 7 })
+
+  // view=channels 时不构建模型视图：无 models / meta 键（等价 M4.13 结构化）
+  const legacy = await dispatchTool().execute({ need: { coding: 'excellent' }, view: 'channels' }, EXEC)
+  assert.equal('models' in legacy, false)
+  assert.equal('meta' in legacy, false)
+})
+
+test('§12 状态标记与 dispatchable（M4.14 增量）：closed/warn/ok 与渠道表同源、全 closed 组不可派', () => {
+  const registry = registryOf()
+  const pool = poolOf()
+
+  // ① opencode-go + deepseek-official 关闭，deepseek-account 带 warning → closed 优先于 warn
+  const rows = rowsOf(pool, {
+    'opencode-go': { sota_closed: true, warnings: ['月套餐额度已停用（closed）'] },
+    'deepseek-official': { sota_closed: true },
+    'deepseek-account': { warnings: ['warning=disabled'] },
+  })
+  const { models } = buildModelsView(pool, rows, null, registry, registry.model_ratings)
+  const dsFlash = groupOf(models, 'deepseek-flash')
+  assert.deepEqual(dsFlash.channels.map((entry) => entry.state), ['closed', 'closed', 'warn'])
+  assert.equal(dsFlash.dispatchable, true, '还有 warn 渠道可派')
+  assert.ok(dsFlash.channels[2].warnings.includes('warning=disabled'))
+
+  // ② 全部渠道 closed → dispatchable=false
+  const allClosed = rowsOf(pool, {
+    'opencode-go': { sota_closed: true },
+    'deepseek-official': { sota_closed: true },
+    'deepseek-account': { sota_closed: true },
+  })
+  const closedView = buildModelsView(pool, allClosed, null, registry, registry.model_ratings)
+  assert.equal(groupOf(closedView.models, 'deepseek-flash').dispatchable, false)
+
+  // ③ 文本：渠道引用后缀 + 全 closed 组行首 ⛔（render 纯函数，合成 value）
+  const entry = (channelId, rank, model, state) => ({ channel_id: channelId, provider: channelId, model, rank, state, effort: 'high' })
+  const value = {
+    queried_at: '2026-12-08T00:00:00.000Z',
+    machine_count: 0,
+    pool_count: 2,
+    effort_policy: 'uniform_high',
+    notes: [],
+    channels: [],
+    models: [
+      { canonical: 'closed-only', dispatchable: false, channels: [entry('alpha', 1, 'm-closed', 'closed')] },
+      { canonical: 'mixed-model', dispatchable: true, ratings: { coding: 'excellent' }, channels: [entry('beta', 2, 'm-ok', 'ok'), entry('gamma', 3, 'm-warn', 'warn')] },
+    ],
+  }
+  const text = renderDispatchPlan(value, 'models')
+  assert.ok(text.includes('- ⛔ closed-only : alpha(#1⛔)→m-closed'), `文本: ${text}`)
+  assert.ok(text.includes('- mixed-model [coding:excellent] : beta(#2)→m-ok, gamma(#3⚠)→m-warn'), `文本: ${text}`)
+  assert.ok(text.includes('模型视图：'), '模型段渲染时带模型视图脚注')
+  assert.equal(text.includes('渠道表（'), false, 'view=models 不渲染渠道表')
+})
+
+test('§13 view 三态渲染（M4.14 §3.3）：both 含两段且渠道行与 channels 逐行相同', async () => {
+  const plan = await dispatchTool().execute({}, EXEC)
+  const bothText = renderDispatchPlan(plan, 'both')
+  const channelText = renderDispatchPlan(plan, 'channels')
+  const modelText = renderDispatchPlan(plan, 'models')
+  const tableRows = (text) => text.split('\n').filter((line) => /^\d+\. /.test(line))
+
+  assert.ok(bothText.includes('按统一模型名（模型 → 可用渠道，按推荐序）'))
+  assert.ok(bothText.includes('渠道表（provider/model 对，可直接粘贴 assignee）'))
+  assert.deepEqual(tableRows(bothText), tableRows(channelText), 'both 的渠道行与 view=channels 逐行一致')
+  assert.deepEqual(tableRows(channelText).length, 5)
+  assert.equal(tableRows(modelText).length, 0, 'view=models 无渠道行')
+  assert.equal(modelText.includes('渠道表（'), false)
+  assert.equal(channelText.includes('按统一模型名'), false, 'view=channels 无模型段')
+  assert.equal(channelText.includes('模型视图：'), false, 'view=channels 无模型视图脚注')
+  assert.ok(bothText.includes('模型视图：'))
+  assert.match(channelText.split('\n')[0], /^派发预检 · dispatch preflight（/)
+})
+
+test('§14 view 参数闭集与 schema（M4.14）：枚举三值、非法值先于 IO 报错、无 type 数组', async () => {
+  const tool = dispatchTool()
+  assert.equal(tool.name, TOOL_NAME)
+  assert.deepEqual(tool.parameters.properties.view.enum, ['models', 'channels', 'both'])
+  assert.equal(typeof tool.parameters.properties.view.description, 'string')
+
+  const json = JSON.stringify(tool.output.schema)
+  assert.equal(/"type":\s*\[/.test(json), false, '禁 type 数组（宿主 schema 校验红线）')
+  const modelsSchema = tool.output.schema.properties.models.items
+  assert.equal(modelsSchema.properties.dispatchable.type, 'boolean')
+  assert.deepEqual(modelsSchema.properties.channels.items.properties.state.enum, ['ok', 'warn', 'closed'])
+  assert.equal(modelsSchema.properties.channels.items.properties.rank.type, 'integer')
+  assert.equal(tool.output.schema.properties.meta.properties.need_filtered_models.type, 'integer')
+  assert.equal(tool.output.schema.required.includes('models'), false, 'view=channels 时不发 models 键')
+
+  const ioTrap = dispatchTool({ registry: new Proxy({}, { get() { throw new Error('registry IO must not happen') } }) })
+  await assert.rejects(ioTrap.execute({ view: 'all' }, EXEC), /mroute_dispatch_plan: view 参数非法/)
+  await assert.rejects(ioTrap.execute({ view: 1 }, EXEC), /view 参数非法/)
 })

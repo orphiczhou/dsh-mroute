@@ -15,9 +15,19 @@
  * （lib/effort-policy.js 纯函数；策略经顶层配置 dispatch_effort_policy 读取归一，off 时
  * 结构化不发 effort 键、文本行尾不带 effort=）；文本头部加策略行，脚注加 effort 填法与
  * UNSUPPORTED_REASONING_EFFORT 排障指引。排序口径不变（ranking.js / assembleRouteTable 零改动）。
+ *
+ * M4.14 增量（0.14.0-m4.14 / 任务书 docs/briefs/m4.14-model-first-view.md）：模型优先视图——
+ * 按统一模型名（canonicalOf 归并）把 pool 全渠道模型聚成 models[]（单渠道模型也列出，与
+ * model_route_query models_index 的 ≥2 渠道降噪规则不同），新入参 view：both=缺省（先模型段
+ * 后渠道表）/ channels=等价旧行为（文本逐行一致、结构化不发 models/meta 键）/ models=只渲染
+ * 模型段。复用而非复制：分组/组内排序/组排序/组档位走 tool-query.js buildModelsIndex（传 pool
+ * 重编 rank 的路由副本，渠道项 rank 与渠道表同源）；渠道项 provider/effort/warnings 取自与
+ * 渠道表同一份 rowOf 产物（勿二次计算）；档位文本复用 ratingsDimsText。need 语义：只保留至少
+ * 一个渠道满足 need 的模型，fit/min 只发在满足项上，被滤数量记 meta.need_filtered_models。
+ * routes[]/pool 排序、余额口径、advisory-only 红线零改动。
  */
-import { assembleRouteTable, balanceStateOf } from './tool-query.js'
-import { normalizeNeed, needSummary, fitScore, minMarginInNeed, ratingValueOf, RATING_RANK } from './capability-need.js'
+import { assembleRouteTable, balanceStateOf, buildModelsIndex, ratingsDimsText } from './tool-query.js'
+import { normalizeNeed, needSummary, matchesNeed, fitScore, minMarginInNeed, ratingValueOf, RATING_RANK } from './capability-need.js'
 import { canonicalOf, ratingsForModel } from './registry.js'
 import { normalizeEffortPolicy, effortForRoute, EFFORT_POLICIES } from './effort-policy.js'
 
@@ -28,6 +38,8 @@ export const FRESH_SECONDS = 300
 
 const CHANNEL_TYPE_VALUES = ['monthly', 'voucher', 'prepaid']
 const RANK_LABEL = { 0: 'none', 1: 'fair', 2: 'good', 3: 'excellent' }
+/** M4.14 输出视图闭集：both=缺省（先模型段后渠道表）；channels=等价旧行为；models=只渲染模型段。 */
+const VIEW_VALUES = ['models', 'channels', 'both']
 
 /**
  * need 无匹配时的行尾诊断（任务书示例 `⚠ 无匹配（vision:无）`）：对每个 need 维度看该渠道
@@ -123,6 +135,90 @@ function rowOf(route, index, need, registry, aliases, ratingTable, policy) {
   }
 }
 
+/**
+ * 模型优先视图（M4.14 / 任务书 §3.2）：把 pool（channel_type 过滤后、limit 切片前的全量）的
+ * 「渠道 × 渠道模型」按 canonicalOf 归并到统一模型名——单渠道模型也列出（与 model_route_query
+ * models_index 的 ≥2 渠道降噪规则不同：派发场景要的就是「这个模型还有哪些渠道可用」）。
+ *
+ * 复用而非复制：分组/组内排序/组排序/组档位解析全部走 tool-query.js 的 buildModelsIndex
+ * （传 pool 重编 rank 的路由副本，使渠道项 rank 与渠道表同源——pool 位置 1-based，与 shown 行
+ * 同键同值）；渠道项 provider/effort/warnings 取自与渠道表同一份 rowOf 产物（勿二次计算），
+ * warnings 额外并入 route.review_alerts（目录不一致/复核超期——渠道级标注，渠道表行不带它）。
+ *
+ * need 语义（§3.2）：只保留「至少一个渠道满足 need」的模型（被滤数量计入 needFiltered，由
+ * 调用方写 meta.need_filtered_models）；fit/min 只发在「该渠道此模型满足 need」的渠道项上
+ * （与渠道表 suggested_model 的 fit/min 先例同口径；未满足/未登记不发键），行尾诊断取满足项中
+ * fit 降序 → min 降序 → rank 升序的最佳渠道（与 model_route_query model_picks 语义一致）。
+ *
+ * @param {Array<object>} pool 已排序渠道行（assembly.routes 或 channel_type 过滤子集）
+ * @param {Array<object>} poolRows pool.map(rowOf…) 的行产物（与渠道表 shown 行同源）
+ * @param {object|null} need 归一化后的能力需求（null = 不过滤、渠道项无 fit/min）
+ * @param {object} registry readRegistry() 结果
+ * @param {object|null} ratingTable registry.model_ratings
+ * @returns {{models: Array<object>, needFiltered: number}} models[] 与被 need 过滤掉的模型数
+ */
+export function buildModelsView(pool, poolRows, need, registry, ratingTable) {
+  const channelById = new Map()
+  for (const channel of Array.isArray(registry?.channels) ? registry.channels : []) {
+    if (channel !== null && typeof channel === 'object' && typeof channel.id === 'string') channelById.set(channel.id, channel)
+  }
+  const routeRowByChannel = new Map()
+  pool.forEach((route, index) => {
+    if (routeRowByChannel.has(route.channel_id)) return
+    routeRowByChannel.set(route.channel_id, { route, row: poolRows[index] })
+  })
+  const groups = buildModelsIndex(registry, pool.map((route, index) => ({ ...route, rank: index + 1 })))
+  const models = []
+  let needFiltered = 0
+  for (const group of groups) {
+    const entries = []
+    let satisfied = false
+    for (const entry of group.channels) {
+      const found = routeRowByChannel.get(entry.channel_id)
+      if (found === undefined || found.row === undefined) continue
+      const item = {
+        channel_id: entry.channel_id,
+        provider: found.route.provider,
+        model: entry.channel_model,
+        rank: entry.rank,
+        // 状态标记（M4.14 增量）：与渠道表同一行（rowOf 产物）同源推导，禁二次计算——
+        // closed=该渠道被 SOTA 额度门关闭（渠道表 ⛔ 类，row.sota_closed）；warn=该行有
+        // warnings（disabled/动态沉底/提示等）；其余 ok。closed 优先于 warn（额度停用信号强）。
+        state: found.row.sota_closed === true ? 'closed' : found.row.warnings.length > 0 ? 'warn' : 'ok',
+      }
+      if (typeof found.row.effort === 'string') item.effort = found.row.effort
+      if (need !== null) {
+        const ratings = ratingsForModel(channelById.get(entry.channel_id) ?? null, group.canonical, entry.channel_model, ratingTable)
+        if (matchesNeed(ratings, need)) {
+          const fit = fitScore(ratings, need)
+          const min = minMarginInNeed(ratings, need)
+          if (fit !== null && min !== null) {
+            item.fit = fit
+            item.min = min
+            satisfied = true
+          }
+        }
+      }
+      const warnings = [...found.row.warnings, ...(Array.isArray(found.route.review_alerts) ? found.route.review_alerts : [])]
+      if (warnings.length > 0) item.warnings = warnings
+      entries.push(item)
+    }
+    if (need !== null && !satisfied) {
+      needFiltered += 1
+      continue
+    }
+    const hasRatings = group.ratings !== null && typeof group.ratings === 'object' && Object.keys(group.ratings).length > 0
+    models.push({
+      canonical: group.canonical,
+      ...(hasRatings ? { ratings: group.ratings } : {}),
+      // 组级可派性（M4.14 增量）：全部渠道 state==='closed' → false；有任一非 closed 渠道 → true。
+      dispatchable: entries.some((entry) => entry.state !== 'closed'),
+      channels: entries,
+    })
+  }
+  return { models, needFiltered }
+}
+
 /** 渲染专用图标：按 state/display 重算（结构化 channels[] 不含图标键）。 */
 function iconForRow(row) {
   if (row.state === 'manual' || row.state === 'unknown') return ''
@@ -131,8 +227,25 @@ function iconForRow(row) {
   return '🌕'
 }
 
-/** 文本渲染：4 行头（标题/数据/需求(可选)/策略）+ 渠道行 + 3 行脚（完整诊断表归 model_route_query）。 */
-export function renderDispatchPlan(value) {
+/** need 行尾（M4.14 §3.3）：满足项中 fit 降序→min 降序→rank 升序的最佳渠道读数；无满足项不发。 */
+function needTailOf(group) {
+  const entries = (Array.isArray(group?.channels) ? group.channels : [])
+    .filter((entry) => typeof entry?.fit === 'number' && typeof entry?.min === 'number')
+  if (entries.length === 0) return ''
+  const best = entries.reduce((a, b) => (b.fit - a.fit || b.min - a.min || a.rank - b.rank) > 0 ? b : a)
+  return `｜匹配 fit=${best.fit} min=${best.min}`
+}
+
+/**
+ * 文本渲染（M4.14 带 view）：4 行头（标题/数据/需求(可选)/策略）+ 模型段(可选) + 渠道表(可选) +
+ * 脚注（完整诊断表归 model_route_query）。view=channels 时与 M4.13 文本逐行一致（无模型段、
+ * 无「渠道表」标题、无模型视图脚注行）；view=models 时只渲染模型段与通用脚注。
+ */
+export function renderDispatchPlan(value, view = 'both') {
+  // M4.14 视图闭集（execute 已校验；render 读侧宽容：缺省/越界值按 both 处理，不抛）。
+  const mode = VIEW_VALUES.includes(view) ? view : 'both'
+  const showModels = mode !== 'channels'
+  const showTable = mode !== 'models'
   const lines = []
   lines.push(`派发预检 · dispatch preflight（${value.queried_at}）`)
   if (value.snapshot_at) {
@@ -149,26 +262,56 @@ export function renderDispatchPlan(value) {
   const policy = EFFORT_POLICIES.includes(value.effort_policy) ? value.effort_policy : 'uniform_high'
   const policyDesc = policy === 'by_tier' ? 'overseas_sota→max，其余→high' : policy === 'off' ? '行尾不带 effort' : '每行 effort=high'
   lines.push(`策略：思考等级 ${policy}——${policyDesc}（改顶层 dispatch_effort_policy：uniform_high / by_tier / off）`)
-  if (value.channels.length === 0) {
-    lines.push('无匹配渠道（检查 channel_type 过滤或注册表 channels）。')
-  } else {
-    for (const row of value.channels) {
-      const badge = `[${row.channel_type} · ${row.tier} · priority ${row.priority}]`
-      const icon = iconForRow(row)
-      const reading = [row.display ? `${icon} ${row.display}`.trim() : icon, row.fit !== undefined ? `fit=${row.fit} min=${row.min}` : '']
-        .filter((part) => part !== '').join('  ')
-      const effortText = row.effort !== undefined ? `  effort=${row.effort}` : ''
-      const tail = row.warnings.length > 0 ? `  ⚠ ${row.warnings.join('；')}` : ''
-      // M4.13：SOTA 月套餐额度门 closed → 行首 ⛔（额度停用信号强于 ⚠ 需注意）。
-      const sotaMark = row.sota_closed === true ? '⛔ ' : ''
-      lines.push(`${row.rank}. ${sotaMark}${row.provider} / ${row.model}  ${badge}${reading ? `  ${reading}` : ''}${effortText}${tail}`)
+  // M4.14 模型优先段：同一模型多渠道时按推荐序列出全部可用渠道（含归并前渠道原始模型 id），
+  // 单渠道模型也列出；无档位组省略方括号；need 时行尾带最佳渠道 fit/min（needTailOf）。
+  // M4.14 增量（状态标记）：渠道引用后缀 closed→⛔ / warn→⚠ / ok→无标记（读侧宽容：非法/缺失按无标记）；
+  // 组级 dispatchable===false（全部渠道 closed）→ 模型行首 ⛔ 提示不可派。
+  if (showModels) {
+    lines.push('按统一模型名（模型 → 可用渠道，按推荐序）')
+    const groups = Array.isArray(value.models) ? value.models : []
+    if (groups.length === 0) {
+      lines.push('（无模型：渠道池为空或 need 过滤后无满足项）')
+    }
+    for (const group of groups) {
+      const dims = ratingsDimsText(group?.ratings ?? null)
+      const list = (Array.isArray(group?.channels) ? group.channels : [])
+        .map((entry) => {
+          const mark = entry?.state === 'closed' ? '⛔' : entry?.state === 'warn' ? '⚠' : ''
+          return `${entry.channel_id}(#${entry.rank}${mark})→${entry.model}`
+        })
+        .join(', ')
+      const prefix = group?.dispatchable === false ? '⛔ ' : ''
+      lines.push(`- ${prefix}${group.canonical}${dims ? ` [${dims}]` : ''} : ${list}${needTailOf(group)}`)
+    }
+  }
+  if (showTable) {
+    if (showModels) lines.push('渠道表（provider/model 对，可直接粘贴 assignee）')
+    if (value.channels.length === 0) {
+      lines.push('无匹配渠道（检查 channel_type 过滤或注册表 channels）。')
+    } else {
+      for (const row of value.channels) {
+        const badge = `[${row.channel_type} · ${row.tier} · priority ${row.priority}]`
+        const icon = iconForRow(row)
+        const reading = [row.display ? `${icon} ${row.display}`.trim() : icon, row.fit !== undefined ? `fit=${row.fit} min=${row.min}` : '']
+          .filter((part) => part !== '').join('  ')
+        const effortText = row.effort !== undefined ? `  effort=${row.effort}` : ''
+        const tail = row.warnings.length > 0 ? `  ⚠ ${row.warnings.join('；')}` : ''
+        // M4.13：SOTA 月套餐额度门 closed → 行首 ⛔（额度停用信号强于 ⚠ 需注意）。
+        const sotaMark = row.sota_closed === true ? '⛔ ' : ''
+        lines.push(`${row.rank}. ${sotaMark}${row.provider} / ${row.model}  ${badge}${reading ? `  ${reading}` : ''}${effortText}${tail}`)
+      }
     }
   }
   lines.push('用法：按顺序把 provider/model 填进 subagent/tree_dispatch 的 assignee；被宿主策略门拒绝就换下一项；全被拒则省略 assignee 继承父路由。')
   lines.push('标记：🌕=运行态正常　🌓=有窗口告警（沉底/提示见理由）　💰=金额型　⚠=需注意（无匹配/未核实/数据非机读）　⛔=SOTA 月套餐额度已停用（closed）')
   lines.push('思考等级：把行尾 effort 填进 subagent 顶层 reasoning_effort 或 tree_dispatch 的 assignee.effort；被 UNSUPPORTED_REASONING_EFFORT 拒绝时先用 list_subagent_models {provider,model} 查该模型可用档位。')
-  // M4.13：SOTA 月套餐额度门说明行（仅当本清单内出现 closed 行时渲染——零噪音纪律）。
-  if (value.channels.some((row) => row.sota_closed === true)) {
+  // M4.14：模型视图脚注（模型段渲染时才出现——view=channels 与改动前文本逐行一致）。
+  if (showModels) {
+    lines.push('模型视图：同一模型在多个渠道可用时按渠道推荐序排列；单渠道模型也会列出。⛔=该模型/渠道当前不可派遣（额度门关闭），⚠=有告警。')
+  }
+  // M4.13：SOTA 月套餐额度门说明行（仅当渠道表渲染且本清单内出现 closed 行时——零噪音纪律；
+  // view=models 时 ⛔ 信号已在模型段渠道项 warnings 内联（动态沉底 reason），不再单独出脚注）。
+  if (showTable && value.channels.some((row) => row.sota_closed === true)) {
     lines.push('SOTA 额度门：⛔ 行的月套餐额度已停用（closed，已沉底，不要派遣到该 provider）；enforce_gate=true 时派遣会被硬拦——按顺序用下一项。')
   }
   return lines.join('\n')
@@ -180,7 +323,10 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
     description:
       '派发预检：返回可直接粘贴进 assignee 的 provider/model/effort 优先清单（含余额读数与新鲜度），' +
       '派遣子会话前先调本工具；需要完整诊断表（routes/模型归并视图/告警明细）用 model_route_query。' +
-      '排序与 model_route_query 同源（monthly > voucher > prepaid → tier → priority）；行尾 effort 建议' +
+      'M4.14 模型优先视图：按统一模型名归并出 models[]（单渠道模型也列出），deepseek-flash 这类多渠道' +
+      '模型会列出全部可用渠道，渠道项带 state 状态标记（closed=⛔ 额度门关闭/warn=⚠ 有告警/ok），' +
+      '全 closed 组 dispatchable=false（行首 ⛔ 不可派遣）；view 缺省 both（先模型段后渠道表），channels=等价旧行为（无模型段），' +
+      'models=只渲染模型段。排序与 model_route_query 同源（monthly > voucher > prepaid → tier → priority）；行尾 effort 建议' +
       '按顶层 dispatch_effort_policy（uniform_high/by_tier/off，缺省 uniform_high）生成，填进 subagent 顶层' +
       ' reasoning_effort 或 tree_dispatch 的 assignee.effort；advisory-only：只建议不阻断，被宿主策略门拒绝时' +
       '按列表顺序换下一项，全被拒则省略 assignee 继承父路由。',
@@ -210,6 +356,11 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
           enum: CHANNEL_TYPE_VALUES,
           description: '只看该付费类型的渠道（monthly|voucher|prepaid）；缺省全给。',
         },
+        view: {
+          type: 'string',
+          enum: VIEW_VALUES,
+          description: '输出视图（M4.14）：both=缺省（先模型段后渠道表）；channels=等价旧行为（无模型段）；models=只渲染模型段（结构化 channels[] 不受影响）。',
+        },
       },
     },
     output: {
@@ -234,6 +385,63 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
               world_knowledge: { type: 'string', enum: ['excellent', 'good', 'fair'] },
               orchestration: { type: 'string', enum: ['excellent', 'good', 'fair'] },
             },
+          },
+          // M4.14 模型优先视图（§3.2）：view≠channels 时出现；单渠道模型也列出（含未评级组——
+          // 无档位键省略）。组排序=可用渠道最小 rank 升序→canonical 字典序；渠道项 rank/effort/
+          // warnings 与 channels[] 同源；fit/min 仅该渠道此模型满足 need 时出现。
+          // M4.14 增量（状态标记）：渠道项 state 与渠道表同一行同源（closed=额度门关闭/warn=有
+          // warnings/ok=正常，恒发）；组级 dispatchable=false 表示全部渠道 closed（不可派遣）。
+          models: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                canonical: { type: 'string' },
+                dispatchable: { type: 'boolean', description: 'false=全部渠道 closed（当前不可派遣）；true=有任一非 closed 渠道。' },
+                ratings: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    coding: { type: 'string', enum: ['excellent', 'good', 'fair', 'none'] },
+                    tools: { type: 'string', enum: ['excellent', 'good', 'fair', 'none'] },
+                    long_context: { type: 'string', enum: ['excellent', 'good', 'fair', 'none'] },
+                    vision: { type: 'string', enum: ['excellent', 'good', 'fair', 'none'] },
+                    world_knowledge: { type: 'string', enum: ['excellent', 'good', 'fair', 'none'] },
+                    orchestration: { type: 'string', enum: ['excellent', 'good', 'fair', 'none'] },
+                  },
+                },
+                channels: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      channel_id: { type: 'string' },
+                      provider: { type: 'string' },
+                      model: { type: 'string' },
+                      rank: { type: 'integer' },
+                      state: { type: 'string', enum: ['ok', 'warn', 'closed'], description: '与渠道表同一行同源：closed=SOTA 额度门关闭（⛔）；warn=该行有 warnings（⚠）；ok=正常。' },
+                      effort: { type: 'string', enum: ['high', 'max'] },
+                      fit: { type: 'integer' },
+                      min: { type: 'integer' },
+                      warnings: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['channel_id', 'provider', 'model', 'rank', 'state'],
+                  },
+                },
+              },
+              required: ['canonical', 'dispatchable', 'channels'],
+            },
+          },
+          // M4.14：need 过滤统计（仅 need≠null 且 view≠channels 时出现；被滤模型数量）。
+          meta: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              need_filtered_models: { type: 'integer' },
+            },
+            required: ['need_filtered_models'],
           },
           channels: {
             type: 'array',
@@ -263,7 +471,7 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
         },
         required: ['queried_at', 'snapshot_at', 'machine_count', 'pool_count', 'effort_policy', 'channels', 'notes'],
       },
-      render: (_args, value) => [{ type: 'text', text: renderDispatchPlan(value) }],
+      render: (args, value) => [{ type: 'text', text: renderDispatchPlan(value, args?.view) }],
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
@@ -285,6 +493,11 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
       if (channelType !== undefined && !CHANNEL_TYPE_VALUES.includes(channelType)) {
         throw new Error(`${TOOL_NAME}: channel_type 参数非法：${JSON.stringify(channelType ?? null)}（允许 ${CHANNEL_TYPE_VALUES.join('|')}，大小写敏感）`)
       }
+      const rawView = args?.view
+      if (rawView !== undefined && !VIEW_VALUES.includes(rawView)) {
+        throw new Error(`${TOOL_NAME}: view 参数非法：${JSON.stringify(rawView ?? null)}（允许 ${VIEW_VALUES.join('|')}，大小写敏感）`)
+      }
+      const view = rawView === undefined ? 'both' : rawView
 
       // 共享装配（M4.11 复用红线）：与 model_route_query 同一份 routes 构建/排序/余额/动态实现。
       // M4.13：sotaGateState = apply 侧共享 store（enforce_gate 硬门数据源；缺省 null 跳过写回）。
@@ -293,7 +506,6 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
         ? assembly.routes
         : assembly.routes.filter((route) => route.channel_type === channelType)
       const machineCount = pool.filter((route) => route.balance_source === 'machine').length
-      const shown = pool.slice(0, limit)
 
       // effort 策略（M4.12）：readConfigValue 读入 → normalizeEffortPolicy 归一；闭集外坏值
       // 不抛（读侧宽容），但发 advisory note 提示实际生效值。
@@ -306,7 +518,10 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
       const snapshotMs = snapshotAt !== '' ? Date.parse(snapshotAt) : NaN
       const freshnessSeconds = Number.isFinite(snapshotMs) ? Math.max(0, Math.round((queriedMs - snapshotMs) / 1000)) : null
 
-      const rows = shown.map((route, index) => {
+      // M4.14：rowOf 对全 pool 计算一次（渠道表 shown 行与模型视图渠道项共用同一份产物——勿
+      // 二次计算）；rows = poolRows.slice(0, limit) 与旧 shown.map((route, index) => rowOf) 逐键
+      // 同值（shown[i] = pool[i]，index 映射一致）。
+      const poolRows = pool.map((route, index) => {
         const row = rowOf(route, index, need, assembly.registry, assembly.aliases, assembly.ratingTable, policy)
         const reasonText = [
           route.dynamic?.state === 'tight' ? `动态沉底：${(route.dynamic.reasons ?? []).join('；')}` : '',
@@ -317,6 +532,11 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
           ...(reasonText !== '' ? { reason: reasonText } : {}),
         }
       })
+      const rows = poolRows.slice(0, limit)
+      // M4.14 模型优先视图（view=channels 不构建——结构化与文本均等价旧行为）。
+      const modelsView = view !== 'channels'
+        ? buildModelsView(pool, poolRows, need, assembly.registry, assembly.ratingTable)
+        : null
 
       const notes = []
       if (rawPolicy !== undefined && rawPolicy !== policy) {
@@ -353,6 +573,8 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
         pool_count: pool.length,
         effort_policy: policy,
         ...(need !== null ? { need: { ...need } } : {}),
+        ...(modelsView !== null ? { models: modelsView.models } : {}),
+        ...(modelsView !== null && need !== null ? { meta: { need_filtered_models: modelsView.needFiltered } } : {}),
         channels: rows,
         notes,
       }

@@ -1306,3 +1306,33 @@ run_id 与落盘（`C:\Users\sir_c\.dsh\mroute\eval-history\`）：
 
 - 本次改动只碰：`plugin-mroute/{index.js,lib/config-schema.js,lib/tool-dispatch-plan.js,lib/tool-query.js,lib/tool-eval-run.mjs,lib/quota-gate.js(新),selfcheck/*,package.json}`、`docs/05-m3-devlog.md`、`AGENTS.md`、profile 配置（不入库）。
 - `lib/ranking.js`、`lib/registry.js`、`lib/capability-need.js` 零 diff；未写 `model_ratings` / `channels[].tier` / `channels[].priority`；advisory-only 红线未破（`enforce_gate` 仍默认 false）。
+
+## 28. M4.14 派遣预检模型优先视图（2026-12-08，m414-dev）
+
+- 需求（任务书 `docs/briefs/m4.14-model-first-view.md`）：`mroute_dispatch_plan` 从「渠道优先」补成也支持「模型优先」视图——`deepseek-flash` 这类多渠道模型要正确出现在**所有**可用渠道里（含 `opencode→deepseek-v4.1-flash` 这种归并前渠道模型 id），单渠道模型也列出；`model_route_query` 归并视图补一行指针指向新视图。
+- 实现（`0.14.0-m4.14`，改动清单）：
+  - `plugin-mroute/lib/tool-dispatch-plan.js`：头注释 M4.14 段（L19-27）；imports 增 `buildModelsIndex`/`ratingsDimsText`（自 tool-query.js）与 `matchesNeed`（自 capability-need.js，L29-30）；`VIEW_VALUES=['models','channels','both']`（L42）；新导出 `buildModelsView(pool, poolRows, need, registry, ratingTable)`（L160-214——分组/组内排序/组排序/组档位全走 `buildModelsIndex`，传 pool 重编 1-based rank 的路由副本，渠道项 `provider/effort/warnings` 取自与渠道表同一份 `rowOf` 产物，warnings 并入 `route.review_alerts`）；`renderDispatchPlan(value, view='both')`（L238-330：模型段「按统一模型名（模型 → 可用渠道，按推荐序）」+ 空组提示 + 组行 `- canonical [六维档位] : 渠道(#rank)→归并前模型id, …` + `needTailOf` 行尾「｜匹配 fit=N min=N」（L224-231：fit 降序→min 降序→rank 升序取最佳渠道）；渠道表包进 `showTable` + both 时加标题行「渠道表（provider/model 对，可直接粘贴 assignee）」；脚注「模型视图：」行仅 showModels 时渲染；SOTA 额度门脚注仅 showTable）；execute：`view` 闭集校验先于任何 IO（L554-560，错误原文 `mroute_dispatch_plan: view 参数非法："routes"（允许 models|channels|both，大小写敏感）`）+ 删 `shown` 中间量、`poolRows=pool.map(rowOf+reason)` 全池一次计算（渠道表 `rows=poolRows.slice(0,limit)` 与旧值逐键同值）+ 返回值增 `models`/`meta.need_filtered_models`（均条件发键）；output schema 增 `models[]`（`{canonical, ratings?(六维 enum 含 none), channels[{channel_id,provider,model,rank,effort?,fit?,min?,warnings?}]}`，required=canonical/channels；渠道项 required=channel_id/provider/model/rank）与 `meta`（全单一 type，无 type 数组）；`render:(args,value)=>renderDispatchPlan(value,args?.view)`；description 增 M4.14 句。
+  - `plugin-mroute/lib/tool-query.js`：`ratingsDimsText` 改 `export`（六维档位文本，两工具共用）；归并视图块尾加一行 `（单渠道模型与按模型派发建议见 mroute_dispatch_plan）`（仅 `mergedGroups.length>0` 时；组行原文、`models_index` 结构、`routes[]` 排序零改动）。
+  - `plugin-mroute/selfcheck/dispatch-plan.test.mjs`：§4 增 `view:'routes'` 拒绝断言（先于 IO）；§7 重写为 both 缺省 16 行布局（含 3 模型行正则与「模型视图：」脚注）；§8 增 models/meta schema 单一 type 断言；新增 §10-§14 五例（channels 等价旧行为 / models 只模型段 / 无 need 组序与归并渠道项 deepEqual / need 过滤语义与 meta 计数 + 文本尾注 / view 闭集与缺省）。
+- 语义取舍（任务书 §3）：`view=both` 缺省（先模型段后渠道表+渠道表标题+模型视图脚注）；`view=channels` 与 M4.13 文本**逐行一致**、结构化不发 `models`/`meta` 键；`view=models` 只模型段（结构化 `channels[]` 仍在、不裁剪）。`need` 语义：模型段只保留至少一个渠道满足 need 的组（被滤数进 `meta.need_filtered_models`）；`fit/min` 只发在「该渠道此模型满足」的渠道项上；`limit` 只切渠道表行（M4.11 语义不变，模型段仍全量——「这个模型还有哪些渠道」不该被行数截断）。
+- 自检：`npm.cmd run check` exit 0；`selfcheck 204/204`（基线 199 + 5 新例，0 fail）。
+- 真机证据（08:38Z，热重载 set_bundle false→true 后）：
+  - 无参（both）：模型段 13 组——`- deepseek-flash [coding:excellent tools:excellent long_context:excellent vision:good world_knowledge:good orchestration:excellent] : opencode(#2)→deepseek-v4.1-flash, deepseek-official(#3)→deepseek-flash, deepseek-account(#4)→deepseek-flash, opencode-go(#7)→deepseek-v4.1-flash`；`longcat-2.5`/`gemini-4-argon`/`gemini-4-carbon`/`grok-4.7` 未评级组无 `[档位]` 方括号；单渠道组（glm-5.3/glm-5.4/mimo-v2.6-pro/claude-fable-5-2 等）全部列出；渠道表 5 行与 §7 序完全一致（1 zai 90 → 5 xiaomi 50）。
+  - `view=channels`：与 M4.13 文本逐行一致（3 头+5 行+3 脚，无模型段/无渠道表标题/无模型视图脚注）。
+  - `view=models`：只有模型段+通用脚注，无渠道表。
+  - `need {coding:excellent}`：4 满足组（glm-5.3/glm-5.4/deepseek-flash/claude-fable-5-2）每行尾 `｜匹配 fit=3 min=0`；渠道表 xiaomi 行 `⚠ 无匹配（coding:不足（最高 good））` 与 M4.11 语义一致。
+  - `view:'routes'` → `Error: mroute_dispatch_plan: view 参数非法："routes"（允许 models|channels|both，大小写敏感）`。
+  - `model_route_query` 无参：routes[] 7 行序零变化（与 §27 前 `git` 基线一致）；归并视图末行新增 `（单渠道模型与按模型派发建议见 mroute_dispatch_plan）`。
+- 红线核查：`lib/ranking.js`/`lib/registry.js`/`lib/capability-need.js` 零 diff；`routes[]`/pool 排序零改动；advisory-only 未破（无新阻断面）；未写 `model_ratings`；`package.json` 经 node 重写（BOM 校验 `false`）。
+
+### 28.5 状态标记补齐（lead 收口）与自检文件重建
+
+- **动因**：真机首版模型段暴露盲点——`claude-fable-5-2` 唯一渠道 `opencodegosota(#6)` 已被 SOTA 额度门 `closed`，但模型行照旧显示可派（只有渠道表第 6 行带 ⛔）。需求：模型视图必须能看出「这个模型现在还能不能派、哪些渠道被关」。
+- **实现**（`plugin-mroute/lib/tool-dispatch-plan.js`）：
+  - `rowOf` 增可选键 `sota_closed: true`（仅 `route.sota_gate?.state === 'closed'` 时发，L133）；
+  - `buildModelsView` 渠道项增 `state: 'ok'|'warn'|'closed'`（L187，closed 优先于 warn；warn = 该行 `warnings` 非空，与渠道表同源、禁二次计算），组级 `dispatchable = entries.some(state !== 'closed')`（L215）；
+  - 文本渲染：组行前缀 `⛔ `（dispatchable=false）、渠道引用后缀 `(#N⛔)`/`(#N⚠)`（L280-288）；脚注「SOTA 额度门：…」仅渠道表内出现 closed 行时渲染（L314-316）；
+  - output schema：`models[].channels[].state` 三值枚举、`models[].dispatchable` 布尔（L394-446，全单一 type，无 type 数组）。
+- **事故与重建（必须留痕）**：第一轮 worker 用 PowerShell 写 `selfcheck/dispatch-plan.test.mjs`，把 UTF-8 写成 **GBK 乱码 + UTF-8 BOM**（33755B、297 处乱码），`node --test` 报 `SyntaxError: Invalid or unexpected token`；实现文件 `lib/tool-dispatch-plan.js` 未受损。承接该修复的 `m414b-dev` 立即失败且无消息。**lead 亲自重建**：`git checkout HEAD -- plugin-mroute/selfcheck/dispatch-plan.test.mjs` 回到 M4.13 基线（272 行），再手工补 `§10`-`§14` 五例（组序/need 过滤与 `meta.need_filtered_models`/closed-warn-ok 与 `dispatchable`/view 三态逐行等价/view 闭集与 schema）+ `§7` 改 `renderDispatchPlan(plan,'channels')` + import 增 `buildModelsView`。损坏件留档 `tmp/corrupt-dispatch-plan.test.mjs`（GBK 反解仅剩 262 个替换字符，不可用）。
+- **自检**：`node --test selfcheck/dispatch-plan.test.mjs` 14/14；`npm.cmd run check` exit 0；`npm.cmd run selfcheck` **204/204**（0 fail）。
+- **真机复核状态**：`set_bundle` 关→开返回 `restart-required（unmanaged-plugin）`，当前宿主仍加载旧 bundle（08:58Z 调 `mroute_dispatch_plan` 模型段无 ⛔ 标记、`claude-fable-5-2` 无行首 ⛔）——**状态标记的真机视觉复核待 DSH 重启**；结构化/纯函数面已由 §12 三组断言覆盖（含全 closed 组 `dispatchable=false`、合成 value 文本逐字断言）。

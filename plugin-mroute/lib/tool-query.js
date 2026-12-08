@@ -274,8 +274,11 @@ function ratingTextOf(value) {
   return value === 'none' ? RATING_NONE_LABEL : String(value)
 }
 
-/** 四维档位文本（模型归并视图/推荐段用）：`coding:good tools:excellent … vision:无`；只列有值维度。 */
-function ratingsDimsText(ratings) {
+/**
+ * 六维档位文本（模型归并视图/能力匹配推荐段/M4.14 派发预检模型段共用）：
+ * `coding:good tools:excellent … vision:无`；只列有值维度（未登记维度不出现）。
+ */
+export function ratingsDimsText(ratings) {
   if (ratings === null || typeof ratings !== 'object' || Array.isArray(ratings)) return ''
   return CAPABILITY_KEYS
     .filter((dim) => CAPABILITY_RATINGS.includes(ratings[dim]) || ratings[dim] === 'none')
@@ -374,6 +377,9 @@ export function renderRouteResult(value) {
       const dims = ratingsDimsText(group.ratings)
       lines.push(`- ${group.canonical}${dims ? ` [${dims}]` : ''}: ${list}`)
     }
+    // M4.14：单渠道模型被本视图降噪规则（≥2 渠道）省略——指针一行补去向（按模型派发看
+    // mroute_dispatch_plan 的模型优先视图）；不改组行原文、不改 models_index 结构。
+    lines.push('（单渠道模型与按模型派发建议见 mroute_dispatch_plan）')
   }
   // M4.8：能力匹配推荐（仅传 need 时出现）。fit/min 由档位 + 需求现算，便于人工复核排序依据。
   if (Array.isArray(value.model_picks) && value.model_picks.length > 0) {

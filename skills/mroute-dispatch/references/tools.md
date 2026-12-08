@@ -5,36 +5,42 @@
 
 ## 1. `mroute_dispatch_plan` —— 派遣预检（首选）
 
-- 定义：`lib/tool-dispatch-plan.js:18`（`TOOL_NAME`）、`:153`（`createDispatchPlanTool`）。
-- 入参 schema：`:161-188`；**校验先于任何 IO**：`:244-258`。
-- 排序：复用 `assembleRouteTable`（`lib/tool-query.js:514-710`），与 `model_route_query` 同一份实现，口径零漂移（`tool-dispatch-plan.js:14`, `:260-261`）。
+- 定义：`lib/tool-dispatch-plan.js:34`（`TOOL_NAME`）、`:320`（`createDispatchPlanTool`）。
+- 入参 schema：`:344-372`；**校验先于任何 IO**：`:486-500`。
+- 排序：复用 `assembleRouteTable`（`lib/tool-query.js:514-710`），与 `model_route_query` 同一份实现，口径零漂移（`tool-dispatch-plan.js:14`, `:502-504`）。
 
 | 参数 | 类型 / 闭集 | 缺省 | 行号 |
 |---|---|---|---|
-| `need` | object，六维 `coding`/`tools`/`long_context`/`vision`/`world_knowledge`/`orchestration`，每维 `excellent|good|fair` | 省略 = 不做能力匹配 | `:165-177` |
-| `limit` | integer | 5（clamp 到 1..10） | `:178-181`, `:254` |
-| `channel_type` | `monthly|voucher|prepaid` | 省略 = 全部 | `:182-186`, `:262-264` |
+| `need` | object，六维 `coding`/`tools`/`long_context`/`vision`/`world_knowledge`/`orchestration`，每维 `excellent|good|fair` | 省略 = 不做能力匹配 | `:344-356` |
+| `limit` | integer | 5（clamp 到 1..10） | `:357-360`, `:488-491` |
+| `channel_type` | `monthly|voucher|prepaid` | 省略 = 全部 | `:361-364`, `:492-495` |
+| `view` | `models\|channels\|both` | `both`（M4.14） | `:42`, `:365-370`, `:496-500` |
 
-出参（结构化，`:189-236` 声明、`:292-301` 生产）：
-
-- 顶层：`queried_at`、`snapshot_at`、`freshness_seconds`（`:270-272`，仅快照可解析时出现）、`machine_count`、`pool_count`、`need`（回显，仅传了 need）、`notes[]`。
-- `channels[]` 每行：`rank`、`provider`、`model`、`channel_type`、`tier`、`priority`、`display`、`state`、`reason`、`fit`、`min`、`warnings[]`（`:216-231`）。`reason` 仅在动态沉底或 `warning` 时出现（`:276-283`）。
+出参（结构化，`:374-478` 声明、`:571-584` 生产）：
+- 顶层：`queried_at`、`snapshot_at`、`freshness_seconds`（`:515-519`）、`machine_count`、`pool_count`、`channel_type`（回显）、`need`（回显）、`notes[]`；`meta.need_filtered_models` 仅 `view≠channels` 且传 need 时出现（`:577`，整数）。
+- `channels[]` 每行：`rank`、`provider`、`model`、`channel_type`、`tier`、`priority`、`display`、`state`、`reason`、`fit`、`min`、`warnings[]`、`sota_closed`（后者仅 closed 行发）。`reason` 仅在动态沉底或 `warning` 时出现（`:526-533`）。
   - `state` 闭集 `machine|machine_tight|machine_hint|manual|unknown`（`:224`）。
-  - `fit`/`min` 仅能在 need 匹配成功时出现（`:109`）；无匹配时 `model='—'` + `warnings` 说明缺哪维（`:67-70`, `:31-52`）。
-- 文本渲染：`:123-151`。头部 `:125-134`（新鲜度阈值 `FRESH_SECONDS=300` 见 `:21`，文案 `:127-131`）；行格式 `:140-145`；两行脚注（用法/标记）`:148-149`；图标按 `state`/`display` 重算 `:115-120`（`💰` 金额型、`🌓` tight/hint、`🌕` 正常，manual/unknown 无图标）。
+- `models[]` 每项（M4.14，`buildModelsView` `:160-219`）：`canonical`、`dispatchable`、`ratings?`（六维，无登记则省略键）、`channels[{channel_id, provider, model, rank, effort?, state, warnings?, fit?, min?}]`。
+  - `channels[].state` 闭集 `ok|warn|closed`（`:187`）：`closed` = 该渠道 `sota_closed`（SOTA 额度门关闭），优先于 `warn`（该行 `warnings` 非空）。
+  - `dispatchable` = 至少一个渠道 `state !== 'closed'`（`:215`）。
+  - 组序 = 组内最小 rank 升序 → `canonical` 字典序（复用 `lib/tool-query.js:435` 的 `buildModelsIndex`）；单渠道模型也列出。
+  - `need` 非空时只保留「至少一个渠道满足」的组（`:206-209`），`needFiltered` 即被滤组数。
+- 文本渲染：`renderDispatchPlan(value, view='both')` `:244-318`。头部 `:247-265`；模型段 `:267-292`（图标 `⛔ ` 行首=全 closed / `(#N⛔)`=该渠道 closed / `(#N⚠)`=warn，`:280-288`；`needTailOf` `:231-242`）；渠道表段 `:294-311`；脚注 `:313-318`（模型视图脚注 `:317`、SOTA 门脚注仅当渠道表内有 closed 行 `:314-316`）。
 - 注意：结构化 `channels[]` **不含图标键**（`:302` 注释），图标只存在于文本渲染。
 
 示例：
 
 ```json
-{ "need": { "coding": "excellent" }, "limit": 3 }
+{ "need": { "coding": "excellent" }, "limit": 3, "view": "models" }
 ```
 
 ```text
-派发预检 · dispatch preflight（2026-11-20T13:47:00.000Z）
-数据：quota 快照 2026-11-20T13:46:30.000Z · 新鲜（≤5 分钟） · 4/5 渠道机读可用
-需求：coding≥excellent
-1. zai-coding-cn / glm-4.6  [monthly · domestic_sota · priority 90]  🌕 5h 31% · 本周 11%  fit=3 min=0
+派发预检 · dispatch preflight（2026-12-08T08:58:16.703Z）
+数据：quota 快照 2026-12-08T08:57:07.748Z · 新鲜（≤5 分钟） · 7/7 渠道机读可用
+策略：思考等级 by_tier——overseas_sota→max，其余→high（改顶层 dispatch_effort_policy：uniform_high / by_tier / off）
+按统一模型名（模型 → 可用渠道，按推荐序）
+- deepseek-flash [coding:excellent … orchestration:excellent] : opencode(#2)→deepseek-v4.1-flash, deepseek-official(#3)→deepseek-flash
+- claude-fable-5-2 : opencodegosota(#6⛔)→claude-fable-5-2
 用法：按顺序把 provider/model 填进 subagent/tree_dispatch 的 assignee；被宿主策略门拒绝就换下一项；全被拒则省略 assignee 继承父路由。
 ```
 
