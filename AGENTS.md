@@ -7,7 +7,7 @@
 
 - **一个插件一个子目录**：论证文档、实现代码、插件级文档同库存放；目录骨架 / 命名 / 验收清单见 `docs/plugin-standard.md`，新插件从 `_template/` 复制起步（流程见 README.md §5）。
 - **工程索引正源 = `README.md`**：插件清单（§2）、目录地图（§1）、vendors 清单（§4）、环境速览（§6）。目录结构变动、插件增删改名，必须同步 README.md。
-- 现有插件：**mroute**（论证 `mroute/` + 实现 `plugin-mroute/`，状态见 §7）、**gemini-eyes**（`gemini-eyes/` 独立仓，状态见 §8）、**quota-multi**（`plugin-quota-multi/`，状态见 §9）、**orb-quota**（`plugin-orb-quota/`，状态见 §10）、**lan-scheduler**（`plugin-lan-scheduler/`，LAN 薄任务层）、**lan-status**（`plugin-lan-status/`，只读多节点状态面板）、**lan-trust**（`plugin-lan-trust/`，可信 LAN 自动登录网关），后三者见 §11；**orch-keeper**（`plugin-orch-keeper/`，编排固化 + 工具层硬门，详见 §13 与 `plugin-orch-keeper/docs/`）。
+- 现有插件：**mroute**（论证 `mroute/` + 实现 `plugin-mroute/`，状态见 §7）、**gemini-eyes**、**quota-multi**、**orb-quota**、**lan-scheduler**/**lan-status**/**lan-trust**（LAN 三件套）、**kb**（统一知识库，已结项）、**orch-keeper**（编排固化 + 工具层硬门）——一句话定位与副档节号见 **§8 项目指针**，历史全量状态与实测证据见 [docs/agents-archive.md](docs/agents-archive.md)。
 
 ## 1. 指挥官模式（lead 的工作方式）
 
