@@ -101,7 +101,7 @@
 
 - 闭集：`CHANNEL_TYPES` `lib/config-schema.js:26`；`TIERS` `:28`；`MANUAL_STATUSES`（active/disabled/exhausted）`:30`；`CAPABILITY_KEYS` 六维 `:32`；`CAPABILITY_RATINGS`（excellent/good/fair）`:34`。
 - 评级序：`RATING_RANK = { none:0, fair:1, good:2, excellent:3 }` `lib/capability-need.js:14`；need 允许值 `NEED_VALUES` `:20`（不含 none）。
-- 阈值缺省：`low_balance_threshold_cny` 10 `config-schema.js:219`；`window_week_tight_pct` 98 `:225`；`window_5h_hint_pct` 95 `:227`；`quota_cache_ttl_seconds` 60 `:233`。
+- 阈值缺省：`low_balance_threshold_cny` 10 `config-schema.js:219`；`window_week_tight_pct` 98 `:225`；`window_5h_hint_pct` 95 `:227`；`window_5h_tight_pct` 100 `:252`（5h 用尽→沉底，M4.15）；`quota_cache_ttl_seconds` 60 `:233`。
 - 排序全序：`lib/ranking.js:34-44`（比较器）、`:69-79`（sortKey：unknown → dynamicTight → channelType → tier → priority 降序 → id）。
 - `enforce_gate`：`config-schema.js:206-211`，缺省 false，**未接 `tools.guard`**（advisory-only）。
 - 全局提示句：`lib/prompt-section.js:10`（`SECTION_NAME`）、`:12`（order 116.5）、`:14-17`（`SECTION_TEXT`）、`:22`（注册，失败不阻断）。

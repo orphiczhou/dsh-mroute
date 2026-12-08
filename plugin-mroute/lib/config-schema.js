@@ -244,6 +244,13 @@ export const Config = z.object({
   /** window_5h_hint_pct（M4.5）：5h 窗口已用百分比达到该值时 hint（只标注不沉底），缺省 95。 */
   window_5h_hint_pct: z.number().step(1).min(1).max(100).default(95).volatile(),
   /**
+   * window_5h_tight_pct（M4.15，任务书 m4.15-5h-exhausted.md）：5h 窗口已用百分比达到该值时
+   * **tight（沉底）**，缺省 100。理由（用户 2026-12-08 反馈）：5h 门限到达后渠道在该窗口内
+   * 已限流，仍排在首位会把任务派进一个当下不可用的渠道；95% 那一档仍是「提示不沉底」。
+   * 判定：used_pct >= window_5h_tight_pct → tight（优先于 hint）；范围 1–100 整数。
+   */
+  window_5h_tight_pct: z.number().step(1).min(1).max(100).default(100).volatile(),
+  /**
    * sota_gate_channels（M4.13，任务书 §3.2 + lead 2026-12-08 更正）：受「SOTA 月套餐额度门」
    * 约束的渠道 id 列表。缺省 ['opencode-go', 'opencodegosota']——**两条同账号共享同一份月套餐
    * 额度**（raw 读数均为 5h 0% / 本周 24% / 本月 100%），按同一规则处理；用户裁决

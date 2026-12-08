@@ -11,6 +11,7 @@
  * |---|---|---|
  * | 周窗口已用% ≥ window_week_tight_pct（默认 98） | tight | 沉底（仅建议顺序） |
  * | 金额型余额（CNY/未标注币种）< low_balance_cny（默认 10） | tight | 沉底 |
+ * | 5h 窗口已用% ≥ window_5h_tight_pct（默认 100，M4.15） | tight | 沉底（窗口已用尽） |
  * | 5h 窗口已用% ≥ window_5h_hint_pct（默认 95） | hint | 只标注不沉底 |
  * | 其余 / 无 machine 数据 | ok | 无噪音 |
  *
@@ -28,6 +29,8 @@
 export const DEFAULT_WINDOW_WEEK_TIGHT_PCT = 98
 /** 5h 窗口提示阈值缺省（用户裁决 95）。 */
 export const DEFAULT_WINDOW_5H_HINT_PCT = 95
+/** 5h 窗口沉底阈值缺省（M4.15：100 = 门限已用尽，用户 2026-12-08 裁决）。 */
+export const DEFAULT_WINDOW_5H_TIGHT_PCT = 100
 /** 金额型低余额阈值缺省（沿用 M1/M2 的 10 CNY）。 */
 export const DEFAULT_LOW_BALANCE_CNY = 10
 
@@ -49,14 +52,15 @@ function moneyOf(value, fallback) {
 /**
  * 阈值归一化（缺省/非法值回落内置缺省；Config 侧已校验，此处第二道防线——保证纯函数
  * 对任意入参都有确定输出）。
- * @param {{ window_week_tight_pct?:number, window_5h_hint_pct?:number, low_balance_cny?:number }} [thresholds]
- * @returns {{ window_week_tight_pct:number, window_5h_hint_pct:number, low_balance_cny:number }}
+ * @param {{ window_week_tight_pct?:number, window_5h_hint_pct?:number, window_5h_tight_pct?:number, low_balance_cny?:number }} [thresholds]
+ * @returns {{ window_week_tight_pct:number, window_5h_hint_pct:number, window_5h_tight_pct:number, low_balance_cny:number }}
  */
 export function dynamicThresholdsOf(thresholds = {}) {
   const src = thresholds && typeof thresholds === 'object' ? thresholds : {}
   return {
     window_week_tight_pct: pctOf(src.window_week_tight_pct, DEFAULT_WINDOW_WEEK_TIGHT_PCT),
     window_5h_hint_pct: pctOf(src.window_5h_hint_pct, DEFAULT_WINDOW_5H_HINT_PCT),
+    window_5h_tight_pct: pctOf(src.window_5h_tight_pct, DEFAULT_WINDOW_5H_TIGHT_PCT),
     low_balance_cny: moneyOf(src.low_balance_cny, DEFAULT_LOW_BALANCE_CNY),
   }
 }
@@ -76,7 +80,7 @@ function windowOf(view, predicate) {
  * 动态状态判定。
  * @param {object} channel 注册表渠道（接口按任务书形状保留；M4.5 规则不读渠道字段）
  * @param {{ use:'machine'|'manual', view?:object }|null} machine machineBalanceOf 结果
- * @param {{ window_week_tight_pct?:number, window_5h_hint_pct?:number, low_balance_cny?:number }} [thresholds]
+ * @param {{ window_week_tight_pct?:number, window_5h_hint_pct?:number, window_5h_tight_pct?:number, low_balance_cny?:number }} [thresholds]
  * @returns {{ state:'tight'|'hint'|'ok', reasons:string[], metrics:{ week_pct?:number, h5_pct?:number, balance?:number } }}
  */
 export function dynamicStateOf(channel, machine, thresholds = {}) {
@@ -101,7 +105,10 @@ export function dynamicStateOf(channel, machine, thresholds = {}) {
     const h5 = windowOf(view, (label) => WINDOW_5H_RE.test(label))
     if (h5 && typeof h5.used_pct === 'number' && Number.isFinite(h5.used_pct)) {
       metrics.h5_pct = h5.used_pct
-      if (h5.used_pct >= t.window_5h_hint_pct) {
+      if (h5.used_pct >= t.window_5h_tight_pct) {
+        // M4.15：5h 窗口已用尽（缺省 100%）→ 当下实际被限流，沉底而非只提示。
+        tightReasons.push(`5h 窗口 ${h5.used_pct}%（≥${t.window_5h_tight_pct}% 已用尽，沉底）`)
+      } else if (h5.used_pct >= t.window_5h_hint_pct) {
         hintReasons.push(`5h 窗口 ${h5.used_pct}%（≥${t.window_5h_hint_pct}%，不沉底）`)
       }
     }

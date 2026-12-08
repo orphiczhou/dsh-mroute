@@ -1336,3 +1336,21 @@ run_id 与落盘（`C:\Users\sir_c\.dsh\mroute\eval-history\`）：
 - **事故与重建（必须留痕）**：第一轮 worker 用 PowerShell 写 `selfcheck/dispatch-plan.test.mjs`，把 UTF-8 写成 **GBK 乱码 + UTF-8 BOM**（33755B、297 处乱码），`node --test` 报 `SyntaxError: Invalid or unexpected token`；实现文件 `lib/tool-dispatch-plan.js` 未受损。承接该修复的 `m414b-dev` 立即失败且无消息。**lead 亲自重建**：`git checkout HEAD -- plugin-mroute/selfcheck/dispatch-plan.test.mjs` 回到 M4.13 基线（272 行），再手工补 `§10`-`§14` 五例（组序/need 过滤与 `meta.need_filtered_models`/closed-warn-ok 与 `dispatchable`/view 三态逐行等价/view 闭集与 schema）+ `§7` 改 `renderDispatchPlan(plan,'channels')` + import 增 `buildModelsView`。损坏件留档 `tmp/corrupt-dispatch-plan.test.mjs`（GBK 反解仅剩 262 个替换字符，不可用）。
 - **自检**：`node --test selfcheck/dispatch-plan.test.mjs` 14/14；`npm.cmd run check` exit 0；`npm.cmd run selfcheck` **204/204**（0 fail）。
 - **真机复核状态**：`set_bundle` 关→开返回 `restart-required（unmanaged-plugin）`，当前宿主仍加载旧 bundle（08:58Z 调 `mroute_dispatch_plan` 模型段无 ⛔ 标记、`claude-fable-5-2` 无行首 ⛔）——**状态标记的真机视觉复核待 DSH 重启**；结构化/纯函数面已由 §12 三组断言覆盖（含全 closed 组 `dispatchable=false`、合成 value 文本逐字断言）。
+
+### 29. M4.15：5h 窗口用尽改为沉底（2026-12-08）
+
+- **需求（用户 2026-12-08 18:14 原文）**：「glm 5.3 flash的，官方版本5小时门限也到了，但是还排在第一位，这个逻辑要修下。」
+- **根因**：M4.5 规则表把 5h 只做成 hint 一档（≥95% 只加提示、不沉底），100% 已用尽时仍是 hint，于是 `zai-coding-cn` 虽然 5h 窗口打满，仍靠 monthly + priority 90 稳居 #1——把一个当下被限流的渠道推荐为首选。
+- **方案**：新增可配阈值 `window_5h_tight_pct`（缺省 **100**，范围 1–100）——5h 已用% ≥ 该值即 **tight（沉底）**；95% 那一档仍是 hint（只提示）。判定顺序改为先判 5h tight、再判 5h hint，tight 与周窗口沉底并列时两条原因都保留（不互相吞）。
+- **改动清单（文件:行号，改动后）**：
+  - `plugin-mroute/lib/config-schema.js:252`：新增 `window_5h_tight_pct`（`z.number().step(1).min(1).max(100).default(100).volatile()`，注释记录用户原话与「与 95% 提示档并存」）。
+  - `plugin-mroute/lib/dynamic-state.js:18-21`（规则表加一行）、`:33-34`（`DEFAULT_WINDOW_5H_TIGHT_PCT = 100`）、`:58-70`（`dynamicThresholdsOf` 归一四阈值）、`:112-124`（5h 分支：≥tight → tightReasons「5h 窗口 N%（≥T% 已用尽，沉底）」；否则 ≥hint → hintReasons）。
+  - `plugin-mroute/lib/tool-query.js:553-565`（读 `window_5h_tight_pct` 传入 `dynamicThresholdsOf`）、`:1097`（`meta.dynamic_thresholds` schema 增可选属性）、`:1188`（meta 实际输出）。
+  - `plugin-mroute/client.js:521-523`（校验 1–100 整数）、`:571`（保存 op `set window_5h_tight_pct`）、`:632`（`formFromView` 缺省 100）、`:1241`（面板 `NumberField`）、`:77-79`/`:201-203`（中英 i18n：标签 + 说明「门限已用尽，当下会被限流」）。
+  - `plugin-mroute/selfcheck/dynamic.test.mjs`：§1b 新增两例（100 沉底 / 99.9 仍 hint；阈值可配 90 → 92 沉底、周+5h 双原因并列、hint 阈值之上不误伤）；§5 三组阈值断言补第四键；fixture `dynamic_thresholds` 补 `window_5h_tight_pct: 100`；schema 例断言该键为可选属性。
+  - `plugin-mroute/selfcheck/client.test.mjs:295/:422`（ops 路径表 9→10）、`:598`（ops 条数 10）。
+  - `plugin-mroute/package.json`：版本 **0.15.0-m4.15**（node 重写，无 BOM）。
+- **自检**：`npm.cmd run check` exit 0；`npm.cmd run selfcheck` **206/206**（204 → +2）。
+- **真机复核（10:19:07Z）**：`plugin_manager set_bundle` 关→开均 applied 后，`model_route_query` 输出 zai-coding-cn **降到 #5** 并带 `⚠ 动态沉底: 5h 窗口 100%（≥100% 已用尽，沉底）（不阻断）`；#1 变为 `opencode`（5h 2% · 本周 0% · 本月 0%），#2–#4 为 deepseek-official / deepseek-account（⚠ disabled）/ xiaomi，第 6/7 仍是 SOTA 额度门关闭的两条。`meta.dynamic_thresholds` 现为 `{window_week_tight_pct:98, window_5h_hint_pct:95, window_5h_tight_pct:100, low_balance_cny:10}`。
+- **边界与不变项**：5h 在 95–99.9 仍是「只提示不沉底」；不新增排序键（沿用 dynamicTight 通道）；不改 `routes[]` 结构；advisory-only，不剔除不阻断；面板阈值可改（改小如 90 更早沉底）。
+- **skill 同步**：`skills/mroute-dispatch/SKILL.md:98` 与 `references/tools.md:104` 补 `window_5h_tight_pct`；`node check.mjs` OK 并复制到 `C:\Users\sir_c\.dsh\skills\mroute-dispatch\`（SHA256 一致 3B7A22EE…）。

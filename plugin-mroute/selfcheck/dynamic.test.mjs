@@ -10,6 +10,7 @@ import {
   dynamicThresholdsOf,
   DEFAULT_WINDOW_WEEK_TIGHT_PCT,
   DEFAULT_WINDOW_5H_HINT_PCT,
+  DEFAULT_WINDOW_5H_TIGHT_PCT,
   DEFAULT_LOW_BALANCE_CNY,
 } from '../lib/dynamic-state.js'
 import { rankChannels } from '../lib/ranking.js'
@@ -72,8 +73,47 @@ test('5h window boundary: 95 hints (never sinks), 94.9 stays ok', () => {
   assert.deepEqual(below.metrics, { h5_pct: 94.9 })
 })
 
-// ── 2. 金额阈值三态（CNY / USD / null）────────────────────────────────────
+// ── 1b. M4.15：5h 窗口用尽 → 沉底 ────────────────────────────────────────
 
+test('5h window exhausted: 100 sinks (tight) instead of hinting; 99.9 still only hints', () => {
+  const at = dynamicStateOf(CHANNEL('h100'), machineOf(windowView([{ label: '5h', used_pct: 100 }])))
+  assert.equal(at.state, 'tight')
+  assert.deepEqual(at.reasons, ['5h 窗口 100%（≥100% 已用尽，沉底）'])
+  assert.deepEqual(at.metrics, { h5_pct: 100 })
+
+  const below = dynamicStateOf(CHANNEL('h99.9'), machineOf(windowView([{ label: '5 小时窗口', used_pct: 99.9 }])))
+  assert.equal(below.state, 'hint')
+  assert.deepEqual(below.reasons, ['5h 窗口 99.9%（≥95%，不沉底）'])
+})
+
+test('5h sink threshold is configurable; tight wins over hint and week reasons merge', () => {
+  const custom = dynamicStateOf(
+    CHANNEL('custom5h'),
+    machineOf(windowView([{ label: '5h', used_pct: 92 }])),
+    { window_5h_tight_pct: 90 },
+  )
+  assert.equal(custom.state, 'tight')
+  assert.deepEqual(custom.reasons, ['5h 窗口 92%（≥90% 已用尽，沉底）'])
+
+  const both = dynamicStateOf(
+    CHANNEL('both'),
+    machineOf(windowView([{ label: '本周', used_pct: 99 }, { label: '5h', used_pct: 100 }])),
+  )
+  assert.equal(both.state, 'tight')
+  assert.deepEqual(both.reasons, ['本周窗口 99%（≥98% 沉底）', '5h 窗口 100%（≥100% 已用尽，沉底）'])
+  assert.deepEqual(both.metrics, { week_pct: 99, h5_pct: 100 })
+
+  // 门槛回落到 hint 阈值之下时仍是 ok（两个阈值互不干扰）
+  const ok = dynamicStateOf(
+    CHANNEL('ok5h'),
+    machineOf(windowView([{ label: '5h', used_pct: 94 }])),
+    { window_5h_hint_pct: 96 },
+  )
+  assert.equal(ok.state, 'ok')
+  assert.deepEqual(ok.reasons, [])
+})
+
+// ── 2. 金额阈值三态（CNY / USD / null）────────────────────────────────────
 test('amount balance: CNY below threshold sinks; USD never compared; null treated as CNY', () => {
   const cnyTight = dynamicStateOf(CHANNEL('cny'), machineOf(amountView(9.99, 'CNY')))
   assert.equal(cnyTight.state, 'tight')
@@ -143,16 +183,19 @@ test('thresholds are configurable; invalid values fall back to defaults', () => 
   assert.deepEqual(dynamicThresholdsOf({}), {
     window_week_tight_pct: DEFAULT_WINDOW_WEEK_TIGHT_PCT,
     window_5h_hint_pct: DEFAULT_WINDOW_5H_HINT_PCT,
+    window_5h_tight_pct: DEFAULT_WINDOW_5H_TIGHT_PCT,
     low_balance_cny: DEFAULT_LOW_BALANCE_CNY,
   })
-  assert.deepEqual(dynamicThresholdsOf({ window_week_tight_pct: 0, window_5h_hint_pct: 101, low_balance_cny: -1 }), {
+  assert.deepEqual(dynamicThresholdsOf({ window_week_tight_pct: 0, window_5h_hint_pct: 101, window_5h_tight_pct: 0, low_balance_cny: -1 }), {
     window_week_tight_pct: DEFAULT_WINDOW_WEEK_TIGHT_PCT,
     window_5h_hint_pct: DEFAULT_WINDOW_5H_HINT_PCT,
+    window_5h_tight_pct: DEFAULT_WINDOW_5H_TIGHT_PCT,
     low_balance_cny: DEFAULT_LOW_BALANCE_CNY,
   })
-  assert.deepEqual(dynamicThresholdsOf({ window_week_tight_pct: '99', window_5h_hint_pct: 80.5, low_balance_cny: 0 }), {
+  assert.deepEqual(dynamicThresholdsOf({ window_week_tight_pct: '99', window_5h_hint_pct: 80.5, window_5h_tight_pct: 90, low_balance_cny: 0 }), {
     window_week_tight_pct: 99,
     window_5h_hint_pct: 80.5,
+    window_5h_tight_pct: 90,
     low_balance_cny: 0,
   })
 
@@ -234,7 +277,7 @@ const valueOf = (routes) => ({
     generated_at: '2026-11-20T00:00:00.000Z',
     inherit_fallback: '无可用渠道时继承父路由',
     quota: { available: false },
-    dynamic_thresholds: { window_week_tight_pct: 98, window_5h_hint_pct: 95, low_balance_cny: 10 },
+    dynamic_thresholds: { window_week_tight_pct: 98, window_5h_hint_pct: 95, window_5h_tight_pct: 100, low_balance_cny: 10 },
   },
 })
 
@@ -276,6 +319,7 @@ test('output schema declares the dynamic route key and meta.dynamic_thresholds',
   const meta = tool.output.schema.properties.meta
   assert.ok(meta.required.includes('dynamic_thresholds'))
   assert.deepEqual(meta.properties.dynamic_thresholds.required, ['window_week_tight_pct', 'window_5h_hint_pct', 'low_balance_cny'])
+  assert.ok('window_5h_tight_pct' in meta.properties.dynamic_thresholds.properties, 'M4.15 5h 沉底阈值在 schema 里可选出现')
 })
 
 // ── 9. M4.9 buildDynamicSnapshot / snapshotRowsEqual ────────────────────

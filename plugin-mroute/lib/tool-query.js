@@ -551,9 +551,11 @@ export async function assembleRouteTable({
   // 与 schema 缺省一致）。阈值只影响标注与沉底，不剔除、不阻断。
   const rawWeekTight = typeof readConfigValue === 'function' ? readConfigValue('window_week_tight_pct') : undefined
   const raw5hHint = typeof readConfigValue === 'function' ? readConfigValue('window_5h_hint_pct') : undefined
+  const raw5hTight = typeof readConfigValue === 'function' ? readConfigValue('window_5h_tight_pct') : undefined
   const dynamicThresholds = dynamicThresholdsOf({
     window_week_tight_pct: rawWeekTight,
     window_5h_hint_pct: raw5hHint,
+    window_5h_tight_pct: raw5hTight,
     low_balance_cny: thresholdCny,
   })
 
@@ -1093,6 +1095,7 @@ export function createRouteQueryTool({ ctx, getRegistry, livecheck, logger, deci
                 properties: {
                   window_week_tight_pct: { type: 'number' },
                   window_5h_hint_pct: { type: 'number' },
+                  window_5h_tight_pct: { type: 'number' },
                   low_balance_cny: { type: 'number' },
                 },
                 required: ['window_week_tight_pct', 'window_5h_hint_pct', 'low_balance_cny'],
@@ -1182,6 +1185,7 @@ export function createRouteQueryTool({ ctx, getRegistry, livecheck, logger, deci
           dynamic_thresholds: {
             window_week_tight_pct: dynamicThresholds.window_week_tight_pct,
             window_5h_hint_pct: dynamicThresholds.window_5h_hint_pct,
+            window_5h_tight_pct: dynamicThresholds.window_5h_tight_pct,
             low_balance_cny: dynamicThresholds.low_balance_cny,
           },
           // M4.8：need 专属 meta——不传 need 时完全缺席；unrated_models 只数 need 所涉维度有缺档的

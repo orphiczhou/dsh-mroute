@@ -95,7 +95,7 @@ const inheritParentReasoningEffort = providerRouteDefaults === void 0 && !hasDel
 ## 六、面板（设置 → 账号菜单 → 模型路由）
 
 - 渠道卡默认折叠，展开可改 `channel_type`/`tier`/`priority`/`models`/`manual.status`；顶部 chips 是摘要。
-- 阈值：`low_balance_threshold_cny`（默认 10）、`window_week_tight_pct`（默认 98，达阈沉底）、`window_5h_hint_pct`（默认 95，仅提示不沉底）。
+- 阈值：`low_balance_threshold_cny`（默认 10）、`window_week_tight_pct`（默认 98，达阈沉底）、`window_5h_hint_pct`（默认 95，仅提示不沉底）、`window_5h_tight_pct`（默认 100，5h 门限用尽即沉底——M4.15）。
 - 模型归并：`model_aliases`（渠道→{渠道模型→统一名}）；`model_route_alias_suggest` 默认只给建议，apply 只写「同 id 跨渠道」自反映射。
 - 统一模型名能力档位：`model_ratings` 六维下拉，含「无」（`none`）。
 - 动态层：最近一次查询的快照，只读；显示全部渠道读数与沉底/提示/正常计数（`as_of` 为空＝从未查过）。

@@ -75,6 +75,8 @@ window.__ModuleLoader__.load({
       windowWeekHint: '周窗口已用百分比达到此值时渠道沉底（只改建议顺序，不剔除不阻断），范围 1–100。',
       window5hLabel: '5h 提示阈值',
       window5hHint: '5h 窗口已用百分比达到此值时只加提示、不沉底，范围 1–100。',
+      window5hTightLabel: '5h 沉底阈值',
+      window5hTightHint: '5h 窗口已用百分比达到此值时渠道沉底（门限已用尽，当下会被限流），缺省 100；范围 1–100。',
       ttlLabel: 'quota 快照缓存 TTL（秒）',
       ttlHint: 'mroute 对 quota 面板快照的去抖缓存时长，范围 5–3600。',
       effortPolicyLabel: '思考等级策略',
@@ -198,6 +200,8 @@ window.__ModuleLoader__.load({
       windowWeekHint: 'A weekly window usage at or above this sinks the channel (order only, never excluded or blocked), range 1–100.',
       window5hLabel: '5h hint threshold',
       window5hHint: 'A 5h window usage at or above this adds a hint only (no sinking), range 1–100.',
+      window5hTightLabel: '5h sink threshold',
+      window5hTightHint: 'A 5h window usage at or above this sinks the channel (window exhausted, requests are rate-limited), default 100; range 1–100.',
       ttlLabel: 'Quota snapshot cache TTL (seconds)',
       ttlHint: 'Debounce cache for the quota panel snapshot, range 5–3600.',
       effortPolicyLabel: 'dispatch_effort_policy',
@@ -519,6 +523,8 @@ window.__ModuleLoader__.load({
       if (!Number.isInteger(weekTight) || weekTight < 1 || weekTight > 100) errors.push('周窗口沉底阈值须为 1–100 的整数')
       const h5Hint = Number(form.window_5h_hint_pct)
       if (!Number.isInteger(h5Hint) || h5Hint < 1 || h5Hint > 100) errors.push('5h 提示阈值须为 1–100 的整数')
+      const h5Tight = Number(form.window_5h_tight_pct)
+      if (!Number.isInteger(h5Tight) || h5Tight < 1 || h5Tight > 100) errors.push('5h 沉底阈值须为 1–100 的整数')
       const ttl = Number(form.quota_cache_ttl_seconds)
       if (!Number.isInteger(ttl) || ttl < 5 || ttl > 3600) errors.push('TTL 须为 5–3600 的整数')
       if (!EFFORT_POLICIES.includes(form.dispatch_effort_policy)) errors.push('思考等级策略须为 uniform_high / by_tier / off')
@@ -561,13 +567,14 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    /** 保存 ops：channels 数组整替 + 七个顶层 volatile 参数各一条 set + model_aliases 整替（不触碰 registry_version、reviewed 锚字段与 eval 占位）。 */
+    /** 保存 ops：channels 数组整替 + 八个顶层 volatile 参数各一条 set + model_aliases 整替（不触碰 registry_version、reviewed 锚字段与 eval 占位）。 */
     function buildSaveOps(form) {
       return [
         { op: 'set', path: ['channels'], value: form.channels.map(channelToPlain) },
         { op: 'set', path: ['low_balance_threshold_cny'], value: form.low_balance_threshold_cny },
         { op: 'set', path: ['window_week_tight_pct'], value: form.window_week_tight_pct },
         { op: 'set', path: ['window_5h_hint_pct'], value: form.window_5h_hint_pct },
+        { op: 'set', path: ['window_5h_tight_pct'], value: form.window_5h_tight_pct },
         { op: 'set', path: ['quota_cache_ttl_seconds'], value: form.quota_cache_ttl_seconds },
         { op: 'set', path: ['dispatch_effort_policy'], value: form.dispatch_effort_policy },
         { op: 'set', path: ['enforce_gate'], value: form.enforce_gate === true },
@@ -627,6 +634,7 @@ window.__ModuleLoader__.load({
         low_balance_threshold_cny: toNumber(value.low_balance_threshold_cny, 10),
         window_week_tight_pct: toNumber(value.window_week_tight_pct, 98),
         window_5h_hint_pct: toNumber(value.window_5h_hint_pct, 95),
+        window_5h_tight_pct: toNumber(value.window_5h_tight_pct, 100),
         quota_cache_ttl_seconds: toNumber(value.quota_cache_ttl_seconds, 60),
         dispatch_effort_policy: EFFORT_POLICIES.includes(value.dispatch_effort_policy) ? value.dispatch_effort_policy : 'uniform_high',
         enforce_gate: value.enforce_gate === true,
@@ -1235,6 +1243,7 @@ window.__ModuleLoader__.load({
                 NumberField({ label: bi('thresholdLabel'), hint: text.thresholdHint, value: form.low_balance_threshold_cny, disabled, onChange: (v) => setForm((prev) => ({ ...prev, low_balance_threshold_cny: v })) }),
                 NumberField({ label: bi('windowWeekLabel'), hint: text.windowWeekHint, value: form.window_week_tight_pct, disabled, onChange: (v) => setForm((prev) => ({ ...prev, window_week_tight_pct: v })) }),
                 NumberField({ label: bi('window5hLabel'), hint: text.window5hHint, value: form.window_5h_hint_pct, disabled, onChange: (v) => setForm((prev) => ({ ...prev, window_5h_hint_pct: v })) }),
+                NumberField({ label: bi('window5hTightLabel'), hint: text.window5hTightHint, value: form.window_5h_tight_pct, disabled, onChange: (v) => setForm((prev) => ({ ...prev, window_5h_tight_pct: v })) }),
                 NumberField({ label: bi('ttlLabel'), hint: text.ttlHint, value: form.quota_cache_ttl_seconds, disabled, onChange: (v) => setForm((prev) => ({ ...prev, quota_cache_ttl_seconds: v })) }),
                 SelectField({ label: bi('effortPolicyLabel'), hint: text.effortPolicyHint, value: form.dispatch_effort_policy, disabled, options: EFFORT_POLICIES.map((value) => ({ value, label: text[EFFORT_POLICY_LABEL_KEYS[value]] })), onChange: (v) => setForm((prev) => ({ ...prev, dispatch_effort_policy: v })) })),
               h('div', { className: 'mroute-verified-row' },

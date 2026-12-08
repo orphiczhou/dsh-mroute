@@ -82,17 +82,17 @@
 
 ## 7. 当前状态速览（2026-12-08）
 
-- **主项目**：`plugin-mroute` **0.14.0-m4.14**，`npm run check` exit 0、`selfcheck 204/204`；`mroute_dispatch_plan` 增模型优先视图（`view=both|models|channels`，deepseek-flash 多渠道归并、单渠道模型也列出；渠道项带 `state=ok|warn|closed` 与组级 `dispatchable`，文本 `(#N⛔)`/`(#N⚠)`/行首 `⛔ `；M4.14 证据 devlog §28/§28.5）。**状态标记的真机视觉复核待 DSH 重启**（`set_bundle` 回 `restart-required（unmanaged-plugin）`，当前宿主仍是旧 bundle）；能力档位按统一模型名手工维护（`model_ratings` 六维 + `none`），评测体系 `formal/2` 冻结存档（七模型 52/52 级证据见 `docs/13-model-eval-report-formal2.md`）。
-- **当前动态推荐序列**（`mroute_dispatch_plan` 真机，7/7 渠道机读可用、策略 `by_tier`）：
+- **主项目**：`plugin-mroute` **0.15.0-m4.15**，`npm run check` exit 0、`selfcheck 206/206`；M4.15（2026-12-08 用户反馈）：5h 窗口用尽改为**沉底**——新增可配阈值 `window_5h_tight_pct`（缺省 100），95% 档仍是「只提示」，真机复核 zai-coding-cn 5h 100% 已降到 #5（devlog §29）；`mroute_dispatch_plan` 增模型优先视图（`view=both|models|channels`，deepseek-flash 多渠道归并、单渠道模型也列出；渠道项带 `state=ok|warn|closed` 与组级 `dispatchable`，文本 `(#N⛔)`/`(#N⚠)`/行首 `⛔ `；M4.14 证据 devlog §28/§28.5）。状态标记已真机复核通过（重启后 `view=models` 出现 `(#N⛔)`/`(#N⚠)`/行首 `⛔ `，M4.14）；能力档位按统一模型名手工维护（`model_ratings` 六维 + `none`），评测体系 `formal/2` 冻结存档（七模型 52/52 级证据见 `docs/13-model-eval-report-formal2.md`）。
+- **当前动态推荐序列**（`mroute_dispatch_plan` 真机快照 2026-12-08T10:19Z，7/7 渠道机读可用、策略 `by_tier`；随额度实时变化，以工具输出为准）：
 
   | # | 渠道 / 建议模型 | 类型·档位·优先级 | 机读额度 |
   |---|---|---|---|
-  | 1 | `zai-coding-cn` / `glm-5.3` | monthly · domestic_sota · 90 | 🌕 5h 18% · 本周 3% |
-  | 2 | `opencode` / `qwen3.8-flash` | monthly · domestic_sota · 78 | 🌕 5h 0% · 本周 0% · 本月 0% |
-  | 3 | `deepseek-official` / `deepseek-flash` | prepaid · domestic_sota · 70 | 💰 ¥100.95 |
-  | 4 | `deepseek-account` / `deepseek-flash` | prepaid · domestic_sota · 65 | 💰 ¥100.95（⚠ disabled） |
-  | 5 | `xiaomi` / `mimo-v2.6-flash` | prepaid · bulk · 50 | 💰 ¥25.3 |
-  | 6 | ⛔ `opencodegosota` / `deepseek-v4-pro` | monthly · overseas_sota · 85 | 5h 0% · 本周 24% · 本月 100%（额度门沉底） |
+  | 1 | `opencode` / `qwen3.8-flash` | monthly · domestic_sota · 78 | 🌕 5h 2% · 本周 0% · 本月 0% |
+  | 2 | `deepseek-official` / `deepseek-flash` | prepaid · domestic_sota · 70 | 💰 ¥91.4 |
+  | 3 | `deepseek-account` / `deepseek-flash` | prepaid · domestic_sota · 65 | 💰 ¥91.4（⚠ disabled） |
+  | 4 | `xiaomi` / `mimo-v2.6-flash` | prepaid · bulk · 50 | 💰 ¥23.13 |
+  | 5 | ⚠ `zai-coding-cn` / `glm-5.3` | monthly · domestic_sota · 90 | 🌕 5h 100%（≥100% 沉底，M4.15） · 本周 20% |
+  | 6 | ⛔ `opencodegosota` / `deepseek-v4-pro` | monthly · domestic_sota · 85 | 5h 0% · 本周 24% · 本月 100%（额度门沉底） |
   | 7 | ⛔ `opencode-go` / `qwen3.8-flash` | monthly · domestic_sota · 80 | 本月 100%（rate-limited，12-15 重置） |
 
 - **待用户拍板 / 待办**：①M5.2 五项裁决（实测档是否回写 `model_ratings`、4 条 tier `suggest` 是否采纳、截断口径、是否扩到 ≥20 题/维、`docs/12`+devlog §23 两处数字勘误）；②orb-quota 缺陷 D1（用户已裁定「浮球不改，记录计划待后续启动」）；③`opencode` 真机派遣需**新开顶层会话**（白名单快照坑，见 §4），本会话与全部子会话均受旧快照限制；④可选 `model_route_sync_models {apply:true}` 修 `opencode-go` 的 `longcat-2.5` 目录漂移。
