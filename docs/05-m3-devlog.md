@@ -1167,3 +1167,49 @@ run_id 与落盘（`C:\Users\sir_c\.dsh\mroute\eval-history\`）：
 - 我在 `C:\Users\sir_c\.dsh\profiles\desktop\cordis.patch.yml` 做了三处定向编辑（未重排 YAML，纯行级）：①`channels[zai-coding-cn].models` 去掉 `- glm-5.3-highspeed`；②同渠道 `manual.note` 改为「GLM Coding Plan Max：glm-5.3/glm-5.3-flash 走套餐窗口（不耗 ¥ 余额）；glm-5.3-highspeed 已于 2026-11-22 从 DSH 目录下架」；③删除 `model_ratings.glm-5.3-highspeed` 整块（6 维，已无对应模型）；另删除宿主 `subagent-model-selection-settings.allowedModels` 里残留的 `zai-coding-cn/glm-5.3-highspeed` 一项。
 - 复核（无需 reload，配置即时生效）：`model_route_query` 显示 zai `models=[glm-5.3, glm-5.3-flash]`、备注里出现上述提示、余额 `machine(5h 3% · 本周 15%)`；`model_route_sync_models`（dry-run）五渠道全部「一致」——证明下架后 `models[]` 与 DSH 目录对齐。
 - 备注：`model_ratings.glm-5.3-highspeed` 的档位随块删除（若该模型日后回归需重新登记）；本次只改用户 profile 配置与文档，插件代码零改动。
+
+## 25 M4.12 派遣思考等级提示 dispatch_effort_policy（2026-12-08，m412-dev）
+
+### 25.1 需求与机制证据
+
+- 痛点：按 mroute 清单派遣时若显式填 provider/model，子会话丢父级 effort——宿主 `@deepseek-ai/dsh-tool-subagent/lib/index.js:449`（本日 read asar 亲核原文）：`const inheritParentReasoningEffort = providerRouteDefaults === void 0 && !hasDelegationModelRequest(modelRequest);`，显式路由即不继承；tree_dispatch 侧 `assignee.effort` 映射 `reasoningEffort`（`dsh-tree-engine/index.js:152`，转引自 AGENTS.md §1 2026-12-08 lead 记录；asar 内包路径 read/glob 均不可枚举，未二次亲核）。
+- 正源 = `docs/briefs/m4.12-effort-hint.md`（77 行）：三策略（uniform_high 恒 high / by_tier overseas_sota→max 其余→high / off 不发 effort 键）、advisory-only、零排序漂移、面板同步。
+- 设计落点：新顶层标量 `dispatch_effort_policy`（与 `window_week_tight_pct` 同款、**非 volatile**）+ 纯函数模块 + dispatch 工具行级提示 + 全局派遣提示句扩展 + 面板下拉。
+
+### 25.2 改动表（版本 0.12.0-effort.1）
+
+| 文件 | 改动 |
+|---|---|
+| `plugin-mroute/lib/effort-policy.js`（新） | `EFFORT_POLICIES`/`EFFORT_BY_TIER`/`normalizeEffortPolicy`（坏值兜底 uniform_high）/`effortForRoute`（off→null），零 IO 纯函数 |
+| `plugin-mroute/lib/config-schema.js` | 顶层 `z.enum(['uniform_high','by_tier','off']).default('uniform_high')`（非 volatile） |
+| `plugin-mroute/lib/tool-dispatch-plan.js` | `rowOf` 增 policy 参与 `effort` 键（off 不发）；文本策略行+行尾 `effort=`+思考等级脚注（UNSUPPORTED_REASONING_EFFORT→`list_subagent_models` 指引）；schema 增 `effort_policy` 入参与行级 `effort`（单 type string，遵守宿主禁 type 数组）；坏值时 notes 提示 |
+| `plugin-mroute/lib/prompt-section.js` | SECTION_TEXT 派遣句补「行尾 effort 建议填进 reasoning_effort/assignee.effort（显式 provider/model 时须同时提供）」 |
+| `plugin-mroute/client.js` | `EFFORT_POLICIES` 镜像 + zh/en 词典 + `validateTopLevel` 闭集校验 + `buildSaveOps` 第 6 条 set（共 9 op）+ `formFromView` 兜底 + 顶层参数卡第 5 个 SelectField |
+| `plugin-mroute/selfcheck/*` | 新 `effort-policy.test.mjs`（8 组，含原型链键防命中）；`dispatch-plan.test.mjs` §7 头/行/脚重排 + §8 schema 断言 + 新 §9 策略三态（含 os-alpha overseas_sota→max、off 零 effort、坏值 note）；`client.test.mjs` 4 处（select 存在性/9 op/labels） |
+| `plugin-mroute/package.json` | `version: 0.12.0-effort.1`（注：brief 目标号 0.8.3-m4.12，实际基线已演进至 0.11.0-m5.2，按代码现实递增）；check/selfcheck 链挂新文件（node 重写防 BOM） |
+
+### 25.3 自检数字
+
+- `node --check` 新改 5 个 JS 全过；`npm.cmd run check` exit 0；`npm.cmd run selfcheck` **174/174**（基线 165 + 新 9 组：effort-policy 8 + dispatch-plan §9）。
+
+### 25.4 真机验证（plugin_manager 关→开热重载）
+
+- 热重载事实：`set_bundle @local/dsh-plugin-mroute` off→on 两轮均 `changed:true`、返回 `application:"restart-required"`（restartReason `unmanaged-plugin`；brief 预言 "applied"）——但 **fiber 实际换新**：重载后首次 `mroute_dispatch_plan` 实调即输出新策略行/行尾 effort/新脚注（决定性判据）。restart-required 是 plugin-list 管理态标签，与 M4.7 记录的关→开热重载行为一致。
+- 三策略真机原文存 `plugin-mroute/tmp/m412/live-{uniform_high,by_tier,off,restored}.txt`：
+  - 缺省 uniform_high：5 行行尾 ` effort=high`，策略行「uniform_high——每行 effort=high」；
+  - by_tier（profile patch 顶层键临时注入）：策略行「by_tier——overseas_sota→max，其余→high」；本机 5 渠道全 domestic_sota/bulk → 全 high（**注册表无 overseas_sota 渠道，max 分支由自测 §9 ② 覆盖**——不写 channels[] 红线优先）；
+  - off：策略行「off——行尾不带 effort」，5 行零 `effort=` 尾缀（结构化行不发该键）；
+  - 复原：删键重载回 uniform_high（live-restored.txt）；profile patch 终态 0 处 `dispatch_effort_policy`、原键序不变（`tmp/m412/flip-policy.mjs` node 直改，LF 无 BOM）。
+- 配置热切换链路实证：改 profile patch 顶层键 → set_bundle off→on → 工具行为即变（三态往返），证明 schema 默认与 profile patch 键级合并均生效。
+
+### 25.5 零漂移与红线复核
+
+- `model_route_query`：改前基线（`tmp/m412/baseline-query.txt`）vs 改后真机输出（`post-query.txt`）经 `tmp/m412/normalize-compare.mjs`（剥离时间戳/余额读数）比对 **byte-identical（PASS）**。
+- `git diff --stat`：`ranking.js`/`tool-query.js`/`registry.js`/`capability-need.js` **零改动**；`tool-dispatch-plan.js` 触碰行 = 头注释 + rowOf/渲染/schema 的 effort 段（`assembleRouteTable` 零触碰；唯一 rank 相关触碰行为行渲染 `${row.rank}.` 插值）。
+- 红线：`tools.guard` 未接（deny 零新增，advisory-only 不变）；未写 `model_ratings`/`channels[]`/`tier`/`priority`；零新依赖、零出站请求。
+
+### 25.6 已知取舍
+
+- 真机 by_tier 无 overseas_sota 渠道 → max 路径仅自测覆盖（向 channels[] 写测试渠道违反红线，不做）。
+- 版本号 0.12.0-effort.1 与 brief 目标号 0.8.3-m4.12 不一致（基线已演进，按现实递增，报告注明）。
+- SECTION_TEXT（全局派遣提示句）改动自下次新会话生效（本会话启动早于重载）；selfcheck 无提示句断言，属文档性变更。

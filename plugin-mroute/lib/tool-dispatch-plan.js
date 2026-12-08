@@ -10,10 +10,16 @@
  * 红线（§4）：advisory-only——不接 tools.guard、不阻断、不改写任何请求、不新增出站请求；
  * 输出 schema 全部单一 type 字符串（宿主禁 type 数组）；channels[] 为普通 JSON 输出 schema，
  * 不涉及 schemastery volatile。
+ *
+ * M4.12 增量（0.12.0-effort.1 / 任务书 m4.12-effort-hint.md）：每行新增 effort 建议
+ * （lib/effort-policy.js 纯函数；策略经顶层配置 dispatch_effort_policy 读取归一，off 时
+ * 结构化不发 effort 键、文本行尾不带 effort=）；文本头部加策略行，脚注加 effort 填法与
+ * UNSUPPORTED_REASONING_EFFORT 排障指引。排序口径不变（ranking.js / assembleRouteTable 零改动）。
  */
 import { assembleRouteTable, balanceStateOf } from './tool-query.js'
 import { normalizeNeed, needSummary, fitScore, minMarginInNeed, ratingValueOf, RATING_RANK } from './capability-need.js'
 import { canonicalOf, ratingsForModel } from './registry.js'
+import { normalizeEffortPolicy, effortForRoute, EFFORT_POLICIES } from './effort-policy.js'
 
 export const TOOL_NAME = 'mroute_dispatch_plan'
 
@@ -52,11 +58,13 @@ function missingDimsText(channel, need, aliases, ratingTable) {
 }
 
 /** 余额/动态/静态告警 → 行级 warnings + 展示串（不伪造数值：manual/unknown 不编余额）。 */
-function rowOf(route, index, need, registry, aliases, ratingTable) {
+function rowOf(route, index, need, registry, aliases, ratingTable, policy) {
   const warnings = []
   let model = null
   let fit = null
   let min = null
+  // effort 建议（M4.12）：off → null（不发键）；uniform_high → 'high'；by_tier → 查表兜底 'high'。
+  const effort = effortForRoute({ policy, tier: route.tier })
   const channel = (Array.isArray(registry?.channels) ? registry.channels : []).find((row) => row?.id === route.channel_id) ?? null
   if (need !== null) {
     if (typeof route.suggested_model === 'string' && route.suggested_model !== '') {
@@ -107,6 +115,7 @@ function rowOf(route, index, need, registry, aliases, ratingTable) {
     display,
     state: balanceStateOf(route),
     ...(fit !== null && min !== null ? { fit, min } : {}),
+    ...(effort !== null ? { effort } : {}),
     warnings,
   }
 }
@@ -119,7 +128,7 @@ function iconForRow(row) {
   return '🌕'
 }
 
-/** 文本渲染：3 行头 + limit 行 + 2 行脚（任务书 §3.1 长度上限；完整诊断表归 model_route_query）。 */
+/** 文本渲染：4 行头（标题/数据/需求(可选)/策略）+ 渠道行 + 3 行脚（完整诊断表归 model_route_query）。 */
 export function renderDispatchPlan(value) {
   const lines = []
   lines.push(`派发预检 · dispatch preflight（${value.queried_at}）`)
@@ -133,6 +142,10 @@ export function renderDispatchPlan(value) {
     lines.push(`数据：无 quota 快照（quota 插件未装/未启用或尚无成功快照）· ${value.machine_count}/${value.pool_count} 渠道机读可用`)
   }
   if (value.need) lines.push(`需求：${needSummary(value.need)}`)
+  // 策略行（M4.12）：恒出现——off 也明示当前策略与改法，机器可按行 effort 直接消费结构化字段。
+  const policy = EFFORT_POLICIES.includes(value.effort_policy) ? value.effort_policy : 'uniform_high'
+  const policyDesc = policy === 'by_tier' ? 'overseas_sota→max，其余→high' : policy === 'off' ? '行尾不带 effort' : '每行 effort=high'
+  lines.push(`策略：思考等级 ${policy}——${policyDesc}（改顶层 dispatch_effort_policy：uniform_high / by_tier / off）`)
   if (value.channels.length === 0) {
     lines.push('无匹配渠道（检查 channel_type 过滤或注册表 channels）。')
   } else {
@@ -141,12 +154,14 @@ export function renderDispatchPlan(value) {
       const icon = iconForRow(row)
       const reading = [row.display ? `${icon} ${row.display}`.trim() : icon, row.fit !== undefined ? `fit=${row.fit} min=${row.min}` : '']
         .filter((part) => part !== '').join('  ')
+      const effortText = row.effort !== undefined ? `  effort=${row.effort}` : ''
       const tail = row.warnings.length > 0 ? `  ⚠ ${row.warnings.join('；')}` : ''
-      lines.push(`${row.rank}. ${row.provider} / ${row.model}  ${badge}${reading ? `  ${reading}` : ''}${tail}`)
+      lines.push(`${row.rank}. ${row.provider} / ${row.model}  ${badge}${reading ? `  ${reading}` : ''}${effortText}${tail}`)
     }
   }
   lines.push('用法：按顺序把 provider/model 填进 subagent/tree_dispatch 的 assignee；被宿主策略门拒绝就换下一项；全被拒则省略 assignee 继承父路由。')
   lines.push('标记：🌕=运行态正常　🌓=有窗口告警（沉底/提示见理由）　💰=金额型　⚠=需注意（无匹配/未核实/数据非机读）')
+  lines.push('思考等级：把行尾 effort 填进 subagent 顶层 reasoning_effort 或 tree_dispatch 的 assignee.effort；被 UNSUPPORTED_REASONING_EFFORT 拒绝时先用 list_subagent_models {provider,model} 查该模型可用档位。')
   return lines.join('\n')
 }
 
@@ -154,10 +169,12 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
   return {
     name: TOOL_NAME,
     description:
-      '派发预检：返回可直接粘贴进 assignee 的 provider/model 优先清单（含余额读数与新鲜度），' +
+      '派发预检：返回可直接粘贴进 assignee 的 provider/model/effort 优先清单（含余额读数与新鲜度），' +
       '派遣子会话前先调本工具；需要完整诊断表（routes/模型归并视图/告警明细）用 model_route_query。' +
-      '排序与 model_route_query 同源（monthly > voucher > prepaid → tier → priority）；advisory-only：' +
-      '只建议不阻断，被宿主策略门拒绝时按列表顺序换下一项，全被拒则省略 assignee 继承父路由。',
+      '排序与 model_route_query 同源（monthly > voucher > prepaid → tier → priority）；行尾 effort 建议' +
+      '按顶层 dispatch_effort_policy（uniform_high/by_tier/off，缺省 uniform_high）生成，填进 subagent 顶层' +
+      ' reasoning_effort 或 tree_dispatch 的 assignee.effort；advisory-only：只建议不阻断，被宿主策略门拒绝时' +
+      '按列表顺序换下一项，全被拒则省略 assignee 继承父路由。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -196,6 +213,7 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
           freshness_seconds: { type: 'integer' },
           machine_count: { type: 'integer' },
           pool_count: { type: 'integer' },
+          effort_policy: { type: 'string', enum: [...EFFORT_POLICIES] },
           need: {
             type: 'object',
             additionalProperties: false,
@@ -225,6 +243,7 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
                 reason: { type: 'string' },
                 fit: { type: 'integer' },
                 min: { type: 'integer' },
+                effort: { type: 'string', enum: ['high', 'max'] },
                 warnings: { type: 'array', items: { type: 'string' } },
               },
               required: ['rank', 'provider', 'model', 'channel_type', 'tier', 'priority', 'display', 'state', 'warnings'],
@@ -232,7 +251,7 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
           },
           notes: { type: 'array', items: { type: 'string' } },
         },
-        required: ['queried_at', 'snapshot_at', 'machine_count', 'pool_count', 'channels', 'notes'],
+        required: ['queried_at', 'snapshot_at', 'machine_count', 'pool_count', 'effort_policy', 'channels', 'notes'],
       },
       render: (_args, value) => [{ type: 'text', text: renderDispatchPlan(value) }],
     },
@@ -265,6 +284,11 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
       const machineCount = pool.filter((route) => route.balance_source === 'machine').length
       const shown = pool.slice(0, limit)
 
+      // effort 策略（M4.12）：readConfigValue 读入 → normalizeEffortPolicy 归一；闭集外坏值
+      // 不抛（读侧宽容），但发 advisory note 提示实际生效值。
+      const rawPolicy = readConfigValue('dispatch_effort_policy')
+      const policy = normalizeEffortPolicy(rawPolicy)
+
       const queriedMs = Date.now()
       const queriedAt = new Date(queriedMs).toISOString()
       const snapshotAt = assembly.quotaAvailable ? String(assembly.quotaView.as_of ?? '') : ''
@@ -272,7 +296,7 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
       const freshnessSeconds = Number.isFinite(snapshotMs) ? Math.max(0, Math.round((queriedMs - snapshotMs) / 1000)) : null
 
       const rows = shown.map((route, index) => {
-        const row = rowOf(route, index, need, assembly.registry, assembly.aliases, assembly.ratingTable)
+        const row = rowOf(route, index, need, assembly.registry, assembly.aliases, assembly.ratingTable, policy)
         const reasonText = [
           route.dynamic?.state === 'tight' ? `动态沉底：${(route.dynamic.reasons ?? []).join('；')}` : '',
           route.warning ? `warning=${route.warning.reason}` : '',
@@ -284,6 +308,9 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
       })
 
       const notes = []
+      if (rawPolicy !== undefined && rawPolicy !== policy) {
+        notes.push(`dispatch_effort_policy 值非法（${JSON.stringify(rawPolicy)}），已按 uniform_high 处理`)
+      }
       if (snapshotAt === '') notes.push('无 quota 快照：余额为人工登记/无登记，数值仅供参考')
       else if (freshnessSeconds > FRESH_SECONDS) notes.push(`quota 快照偏旧（距今 ${freshnessSeconds}s > ${FRESH_SECONDS}s），建议重查`)
       if (assembly.quotaDegraded) notes.push('quota 处于降级期：展示的是最近一次成功快照（stale）')
@@ -295,6 +322,7 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
         ...(freshnessSeconds !== null ? { freshness_seconds: freshnessSeconds } : {}),
         machine_count: machineCount,
         pool_count: pool.length,
+        effort_policy: policy,
         ...(need !== null ? { need: { ...need } } : {}),
         channels: rows,
         notes,

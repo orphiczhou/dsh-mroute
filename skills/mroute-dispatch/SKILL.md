@@ -1,6 +1,6 @@
 ---
 name: mroute-dispatch
-description: "派遣子会话 / dispatch subagent model 选择前先做模型优先级预检：调用 mroute_dispatch_plan 取可直接粘贴进 assignee 的 provider/model 清单（余额/额度读数、包月渠道优先、动态沉底、能力档位匹配、⚠ 标注与快照新鲜度）；需要完整诊断表时用 model_route_query。也用于回答「该用哪个模型 / 还有多少额度」、被宿主策略门拒绝（child LLM route is not allowed for this Session）后如何降级、以及设置面板「模型路由」各开关怎么改。触发词：派遣子会话、选模型、模型优先级、余额/额度、包月渠道、策略门被拒、能力档位、模型归并、动态沉底、mroute_dispatch_plan、model_route_query、dispatch subagent model。"
+description: "派遣子会话 / dispatch subagent model 选择前先做模型优先级预检：调用 mroute_dispatch_plan 取可直接粘贴进 assignee 的 provider/model 清单（余额/额度读数、包月渠道优先、动态沉底、能力档位匹配、⚠ 标注与快照新鲜度）；需要完整诊断表时用 model_route_query。也用于回答「该用哪个模型 / 还有多少额度」、被宿主策略门拒绝（child LLM route is not allowed for this Session）后如何降级、思考等级（reasoning_effort / assignee.effort）怎么填、以及设置面板「模型路由」各开关怎么改。触发词：派遣子会话、选模型、模型优先级、余额/额度、包月渠道、策略门被拒、能力档位、模型归并、动态沉底、思考等级、reasoning effort、开 max 还是 high、mroute_dispatch_plan、model_route_query、dispatch subagent model。"
 ---
 
 # mroute 使用细则：派遣前选模型（mroute-dispatch）
@@ -19,8 +19,8 @@ mroute 是 DSH 的模型路由**建议**插件：把已登记渠道按财务优�
 ## 二、三步流程
 
 1. **先查**：调 `mroute_dispatch_plan`（可选 `need` / `limit` / `channel_type`；无参即可用于一般派遣）。
-2. **照抄**：按返回顺序，把第 1 行的 `provider` / `model` 填进派遣参数的 `assignee{provider,model}`。
-3. **降级**：被宿主策略门拒绝 → 换清单下一项；**全部被拒则省略 `assignee`**，让子会话继承父路由。
+2. **照抄**：按返回顺序，把第 1 行的 `provider` / `model` 填进派遣参数的 `assignee{provider,model}`；**同时显式给思考等级**——`subagent`/`subagent_fork` 用顶层 `reasoning_effort`，`tree_dispatch` 用 `assignee.effort`。不给就丢父级 effort（机制见 §5.1）。
+3. **降级**：被宿主策略门拒绝 → 换清单下一项；**全部被拒则省略 `assignee`**，让子会话继承父路由（此时反而会继承父 effort，见 §5.1）。
 
 要点：
 
@@ -56,6 +56,20 @@ mroute 是 DSH 的模型路由**建议**插件：把已登记渠道按财务优�
 - 非法入参在**任何 IO 之前**报错，原文示例：`need 参数非法：未知能力维度 "bogus"（允许的键 coding|tools|long_context|vision|world_knowledge|orchestration）`。
 
 ## 五、常见坑
+
+**5.1 显式选模型会丢父级思考等级（必读）**
+
+DSH 规则（`@deepseek-ai/dsh-tool-subagent/lib/index.js:449`）：
+
+```js
+const inheritParentReasoningEffort = providerRouteDefaults === void 0 && !hasDelegationModelRequest(modelRequest)
+```
+
+只要派遣参数里带了 `provider` / `model` / `reasoning_effort` 任意一个，**父会话的 effort 不再继承**；改由该模型的 `defaultEffort` 决定（`dsh-llm/lib/index.js:2298-2311`：`const effective = requested ?? reasoning.defaultEffort`）。模型没声明 `defaultEffort` 时（如 `zai-coding-cn/glm-5.3`）干脆不发该参数——界面显示「默认」，实际由 provider 自定。
+
+于是出现两种相反表现：**不填模型** → 子会话继承父路由 + 父 effort（父是 max，子就是 max）；**填了 sota 模型** → effort 掉回模型默认（v4-pro 是 `high`，GLM 系无默认）。思考等级因此随「填没填模型」漂移，与任务难度无关。
+
+对策：按本 skill 派遣时**一律显式给 effort**。可用值用 `list_subagent_models {provider, model}` 查（带 `(default)` 标记的那个就是模型默认）；本机惯例：一般派遣 `high`，疑难推理才 `max`。
 
 1. **快照过期**：清单只代表查询那一刻；超 300s 先重查，不要拿几分钟前的清单派遣。
 2. **余额不显示**：显示 `manual`（未核实/非机读）或 `unknown`（无登记）是设计行为——未核实账户不采信数值；quota 插件停用也会回落 manual，但四个工具仍可用。

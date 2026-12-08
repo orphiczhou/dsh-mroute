@@ -43,8 +43,12 @@ window.__ModuleLoader__.load({
     const TIER_RANK = { overseas_sota: 0, domestic_sota: 1, bulk: 2 }
     const DIMENSION_LABEL_KEYS = { coding: 'dimCoding', tools: 'dimTools', long_context: 'dimLongContext', vision: 'dimVision', world_knowledge: 'dimWorldKnowledge', orchestration: 'dimOrchestration' }
     const RATING_LABEL_KEYS = { excellent: 'ratingExcellent', good: 'ratingGood', fair: 'ratingFair' }
+    // effort 策略选项文案键（M4.12；值→label 单语言 text，仿 RATING_LABEL_KEYS 的用法）。
+    const EFFORT_POLICY_LABEL_KEYS = { uniform_high: 'effortPolicyUniform', by_tier: 'effortPolicyByTier', off: 'effortPolicyOff' }
     // dynamic_snapshot.rows[].state 闭集（M4.10；镜像 lib/dynamic-state.js DYNAMIC_STATES，host 为权威）。
     const DYNAMIC_ROW_STATES = ['ok', 'hint', 'tight', 'unknown']
+    // effort 策略闭集（M4.12；镜像 lib/effort-policy.js EFFORT_POLICIES，host 为权威）。
+    const EFFORT_POLICIES = ['uniform_high', 'by_tier', 'off']
 
     const NS = 'mroute'
     const SECTION_ID = 'model-route'
@@ -73,6 +77,11 @@ window.__ModuleLoader__.load({
       window5hHint: '5h 窗口已用百分比达到此值时只加提示、不沉底，范围 1–100。',
       ttlLabel: 'quota 快照缓存 TTL（秒）',
       ttlHint: 'mroute 对 quota 面板快照的去抖缓存时长，范围 5–3600。',
+      effortPolicyLabel: '思考等级策略',
+      effortPolicyHint: 'mroute_dispatch_plan 行尾 effort 建议的生成策略：统一 high / 按档位（overseas_sota→max）/ 关闭；仅建议不强制。',
+      effortPolicyUniform: '统一 high',
+      effortPolicyByTier: '按档位',
+      effortPolicyOff: '关闭',
       enforceGateLabel: '阻断语义',
       enforceGateWarning: 'advisory 红线：默认关闭。开启即启用阻断语义，与「不阻断」方向红线冲突，仅在明确需要时谨慎开启。',
       channelTitle: '渠道',
@@ -191,6 +200,11 @@ window.__ModuleLoader__.load({
       window5hHint: 'A 5h window usage at or above this adds a hint only (no sinking), range 1–100.',
       ttlLabel: 'Quota snapshot cache TTL (seconds)',
       ttlHint: 'Debounce cache for the quota panel snapshot, range 5–3600.',
+      effortPolicyLabel: 'dispatch_effort_policy',
+      effortPolicyHint: 'How mroute_dispatch_plan builds its per-row effort hint: Uniform high / By tier (overseas_sota→max) / Off; advisory only, never enforced.',
+      effortPolicyUniform: 'Uniform high',
+      effortPolicyByTier: 'By tier',
+      effortPolicyOff: 'Off',
       enforceGateLabel: 'enforce_gate',
       enforceGateWarning: 'Advisory red line: off by default. Turning it on enables blocking semantics, which conflicts with the no-blocking direction — enable only when explicitly needed.',
       channelTitle: 'Channel',
@@ -507,6 +521,7 @@ window.__ModuleLoader__.load({
       if (!Number.isInteger(h5Hint) || h5Hint < 1 || h5Hint > 100) errors.push('5h 提示阈值须为 1–100 的整数')
       const ttl = Number(form.quota_cache_ttl_seconds)
       if (!Number.isInteger(ttl) || ttl < 5 || ttl > 3600) errors.push('TTL 须为 5–3600 的整数')
+      if (!EFFORT_POLICIES.includes(form.dispatch_effort_policy)) errors.push('思考等级策略须为 uniform_high / by_tier / off')
       return errors
     }
 
@@ -546,7 +561,7 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    /** 保存 ops：channels 数组整替 + 六个顶层 volatile 参数各一条 set + model_aliases 整替（不触碰 registry_version、reviewed 锚字段与 eval 占位）。 */
+    /** 保存 ops：channels 数组整替 + 七个顶层 volatile 参数各一条 set + model_aliases 整替（不触碰 registry_version、reviewed 锚字段与 eval 占位）。 */
     function buildSaveOps(form) {
       return [
         { op: 'set', path: ['channels'], value: form.channels.map(channelToPlain) },
@@ -554,6 +569,7 @@ window.__ModuleLoader__.load({
         { op: 'set', path: ['window_week_tight_pct'], value: form.window_week_tight_pct },
         { op: 'set', path: ['window_5h_hint_pct'], value: form.window_5h_hint_pct },
         { op: 'set', path: ['quota_cache_ttl_seconds'], value: form.quota_cache_ttl_seconds },
+        { op: 'set', path: ['dispatch_effort_policy'], value: form.dispatch_effort_policy },
         { op: 'set', path: ['enforce_gate'], value: form.enforce_gate === true },
         { op: 'set', path: ['model_aliases'], value: normalizeAliases(form.model_aliases) },
         { op: 'set', path: ['model_ratings'], value: normalizeRatings(form.model_ratings) },
@@ -612,6 +628,7 @@ window.__ModuleLoader__.load({
         window_week_tight_pct: toNumber(value.window_week_tight_pct, 98),
         window_5h_hint_pct: toNumber(value.window_5h_hint_pct, 95),
         quota_cache_ttl_seconds: toNumber(value.quota_cache_ttl_seconds, 60),
+        dispatch_effort_policy: EFFORT_POLICIES.includes(value.dispatch_effort_policy) ? value.dispatch_effort_policy : 'uniform_high',
         enforce_gate: value.enforce_gate === true,
         model_aliases: normalizeAliases(value.model_aliases),
         model_ratings: normalizeRatings(value.model_ratings),
@@ -1218,7 +1235,8 @@ window.__ModuleLoader__.load({
                 NumberField({ label: bi('thresholdLabel'), hint: text.thresholdHint, value: form.low_balance_threshold_cny, disabled, onChange: (v) => setForm((prev) => ({ ...prev, low_balance_threshold_cny: v })) }),
                 NumberField({ label: bi('windowWeekLabel'), hint: text.windowWeekHint, value: form.window_week_tight_pct, disabled, onChange: (v) => setForm((prev) => ({ ...prev, window_week_tight_pct: v })) }),
                 NumberField({ label: bi('window5hLabel'), hint: text.window5hHint, value: form.window_5h_hint_pct, disabled, onChange: (v) => setForm((prev) => ({ ...prev, window_5h_hint_pct: v })) }),
-                NumberField({ label: bi('ttlLabel'), hint: text.ttlHint, value: form.quota_cache_ttl_seconds, disabled, onChange: (v) => setForm((prev) => ({ ...prev, quota_cache_ttl_seconds: v })) })),
+                NumberField({ label: bi('ttlLabel'), hint: text.ttlHint, value: form.quota_cache_ttl_seconds, disabled, onChange: (v) => setForm((prev) => ({ ...prev, quota_cache_ttl_seconds: v })) }),
+                SelectField({ label: bi('effortPolicyLabel'), hint: text.effortPolicyHint, value: form.dispatch_effort_policy, disabled, options: EFFORT_POLICIES.map((value) => ({ value, label: text[EFFORT_POLICY_LABEL_KEYS[value]] })), onChange: (v) => setForm((prev) => ({ ...prev, dispatch_effort_policy: v })) })),
               h('div', { className: 'mroute-verified-row' },
                 h('span', { className: 'mroute-field-label' }, bi('enforceGateLabel')),
                 h(Toggle, { checked: form.enforce_gate, label: bi('enforceGateLabel'), disabled, onChange: (v) => setForm((prev) => ({ ...prev, enforce_gate: v })) }),
@@ -1390,7 +1408,7 @@ window.__ModuleLoader__.load({
     exports.__mroute = {
       zh, en,
       CHANNEL_TYPES, TIERS, MANUAL_STATUSES, CAPABILITY_KEYS, CAPABILITY_RATINGS,
-      CHANNEL_TYPE_RANK, TIER_RANK,
+      CHANNEL_TYPE_RANK, TIER_RANK, EFFORT_POLICIES,
       NS, SECTION_ID, ORDER,
       normalizeChannel, normalizeModelCapability, validateChannel, validateTopLevel, channelToPlain,
       buildSaveOps, formFromView, verifiedHintKey, previewRanking,

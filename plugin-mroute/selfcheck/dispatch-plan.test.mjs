@@ -8,6 +8,7 @@
  *  ⑤ 新鲜度三档（新鲜 / 偏旧+提示 / 无快照）与 quota 降级 stale 标注；
  *  ⑥ models 空渠道提示（'（模型未登记）' + ⚠ 建议 model_route_sync_models）。
  * 附加：文本渲染（头/行/脚）、schema 单一 type 抽查（禁 type 数组回归）。
+ * M4.12 增量 §9：effort 策略三态（uniform_high 默认 / by_tier 按档位 / off 不发键 + 坏值回退 note）。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -90,7 +91,7 @@ function quotaStateOf({ ageSeconds = 0, degraded = false } = {}) {
   return { view: normalizeQuotaSnapshot(snapshot), degraded, breaker: degraded ? 'cooling' : 'closed' }
 }
 
-function dispatchTool({ quota = null, registry = registryOf() } = {}) {
+function dispatchTool({ quota = null, registry = registryOf(), readConfigValue = () => undefined } = {}) {
   const livecheck = { async check() { return { status: 'ok', detail: '', availableModels: [] } } }
   return createDispatchPlanTool({
     ctx: {},
@@ -98,7 +99,7 @@ function dispatchTool({ quota = null, registry = registryOf() } = {}) {
     livecheck,
     logger,
     getQuota: async () => quota,
-    readConfigValue: () => undefined,
+    readConfigValue,
   })
 }
 
@@ -192,19 +193,21 @@ test('§6 models 空渠道：提示补 model 或先跑 model_route_sync_models',
   assert.ok(xiaomi.warnings.some((w) => w.includes('model_route_sync_models')), `实际 warnings: ${JSON.stringify(xiaomi.warnings)}`)
 })
 
-test('§7 文本渲染：3 头（数据行必在）+ limit 行 + 2 脚；图标按 state/display 重算', async () => {
+test('§7 文本渲染：4 头（数据行必在）+ limit 行 + 3 脚；图标按 state/display 重算', async () => {
   const plan = await dispatchTool({ quota: quotaStateOf({ ageSeconds: 60 }) }).execute({ need: { coding: 'excellent' }, limit: 3 }, EXEC)
   const text = renderDispatchPlan(plan)
   const lines = text.split('\n')
   assert.match(lines[0], /^派发预检 · dispatch preflight（.*Z）$/)
   assert.match(lines[1], /^数据：quota 快照 .* · 新鲜（≤5 分钟） · 1\/5 渠道机读可用$/)
   assert.match(lines[2], /^需求：coding≥excellent$/)
-  assert.equal(lines.length, 8, '3 头 + 3 行 + 2 脚')
-  assert.match(lines[3], /^1\. zai-coding-cn \/ glm-5\.3  \[monthly · domestic_sota · priority 90\]  fit=3 min=0/)
-  assert.match(lines[4], /^2\. opencode-go \/ deepseek-v4\.1-flash  \[monthly · domestic_sota · priority 80\]  fit=3 min=0/)
-  assert.match(lines[5], /^3\. deepseek-official \/ deepseek-flash  \[prepaid · domestic_sota · priority 70\]  💰 ¥35\.12  fit=3 min=0/)
-  assert.match(lines[lines.length - 2], /用法：按顺序把 provider\/model 填进/)
-  assert.match(lines[lines.length - 1], /标记：🌕=运行态正常/)
+  assert.match(lines[3], /^策略：思考等级 uniform_high——每行 effort=high（改顶层 dispatch_effort_policy：uniform_high \/ by_tier \/ off）$/)
+  assert.equal(lines.length, 10, '4 头 + 3 行 + 3 脚')
+  assert.match(lines[4], /^1\. zai-coding-cn \/ glm-5\.3  \[monthly · domestic_sota · priority 90\]  fit=3 min=0  effort=high(  ⚠|$)/)
+  assert.match(lines[5], /^2\. opencode-go \/ deepseek-v4\.1-flash  \[monthly · domestic_sota · priority 80\]  fit=3 min=0  effort=high(  ⚠|$)/)
+  assert.match(lines[6], /^3\. deepseek-official \/ deepseek-flash  \[prepaid · domestic_sota · priority 70\]  💰 ¥35\.12  fit=3 min=0  effort=high(  ⚠|$)/)
+  assert.match(lines[7], /用法：按顺序把 provider\/model 填进/)
+  assert.match(lines[8], /标记：🌕=运行态正常/)
+  assert.match(lines[9], /思考等级：把行尾 effort 填进 subagent 顶层 reasoning_effort 或 tree_dispatch 的 assignee\.effort；被 UNSUPPORTED_REASONING_EFFORT 拒绝时先用 list_subagent_models/)
   // render 经 output.render 与 execute 返回值一致性
   const tool = dispatchTool({ quota: quotaStateOf({ ageSeconds: 60 }) })
   const rendered = tool.output.render({}, plan)
@@ -219,5 +222,51 @@ test('§8 工具元信息：名称 / schema 单一 type（禁 type 数组回归�
   assert.equal(/"type":\s*\[/.test(json), false, '禁 type 数组（宿主 schema 校验红线，M4.8 实录）')
   assert.equal(tool.output.schema.properties.channels.items.properties.fit.type, 'integer')
   assert.equal(tool.output.schema.properties.channels.items.properties.reason.type, 'string')
+  assert.equal(tool.output.schema.properties.channels.items.properties.effort.type, 'string', 'M4.12：行级 effort 单一 type string')
+  assert.equal(tool.output.schema.properties.effort_policy.type, 'string', 'M4.12：顶层 effort_policy 单一 type string')
+  assert.equal(tool.output.schema.required.includes('effort_policy'), true, 'M4.12：effort_policy 恒出现')
   assert.equal(tool.output.schema.required.includes('freshness_seconds'), false, 'freshness_seconds 可省略（无快照时不发键）')
+  assert.equal(tool.output.schema.properties.channels.items.required.includes('effort'), false, 'M4.12：行级 effort 可省略（off 时不发键）')
+})
+
+test('§9 effort 策略三态（M4.12）：uniform_high 默认 / by_tier 按档位 / off 不发键 / 坏值回退+note', async () => {
+  // ① 缺省（readConfigValue 返回 undefined）→ uniform_high，每行 effort=high
+  const def = await dispatchTool().execute({}, EXEC)
+  assert.equal(def.effort_policy, 'uniform_high')
+  assert.ok(def.channels.length > 0 && def.channels.every((row) => row.effort === 'high'))
+  assert.ok(!def.notes.some((n) => n.includes('dispatch_effort_policy')), '缺省不发坏值 note')
+  const defText = renderDispatchPlan(def)
+  assert.ok(defText.includes('每行 effort=high'))
+  assert.ok(defText.split('\n').some((line) => /^1\. .*  effort=high/.test(line)), '行尾 effort=high')
+
+  // ② by_tier：overseas_sota → max，domestic_sota / bulk → high（附一个海外档渠道验证 max）
+  const osRegistry = readRegistry({
+    channels: [
+      ...channelsOf(),
+      { id: 'os-alpha', routeProvider: 'os-alpha', models: ['gpt-x'], channel_type: 'prepaid', tier: 'overseas_sota', priority: 99 },
+    ],
+    model_aliases: MODEL_ALIASES,
+    model_ratings: MODEL_RATINGS,
+  }, logger)
+  const byTier = await dispatchTool({ registry: osRegistry, readConfigValue: () => 'by_tier' }).execute({}, EXEC)
+  assert.equal(byTier.effort_policy, 'by_tier')
+  const osRow = byTier.channels.find((row) => row.provider === 'os-alpha')
+  assert.equal(osRow.effort, 'max', 'overseas_sota → max')
+  assert.ok(byTier.channels.filter((row) => row.provider !== 'os-alpha').every((row) => row.effort === 'high'), 'domestic_sota / bulk → high')
+  const byTierText = renderDispatchPlan(byTier)
+  assert.ok(byTierText.includes('overseas_sota→max，其余→high'))
+
+  // ③ off：结构化行不发 effort 键、文本行尾不带 effort=、策略行明示 off
+  const off = await dispatchTool({ readConfigValue: () => 'off' }).execute({}, EXEC)
+  assert.equal(off.effort_policy, 'off')
+  assert.ok(off.channels.every((row) => !('effort' in row)), 'off → 行不发 effort 键')
+  const offText = renderDispatchPlan(off)
+  assert.ok(offText.includes('行尾不带 effort'))
+  assert.equal(/effort=/.test(offText), false, '文本零 effort= 出现')
+
+  // ④ 坏值：读侧宽容不抛，回退 uniform_high 并发 advisory note
+  const bogus = await dispatchTool({ readConfigValue: () => 'always' }).execute({}, EXEC)
+  assert.equal(bogus.effort_policy, 'uniform_high')
+  assert.ok(bogus.channels.every((row) => row.effort === 'high'))
+  assert.ok(bogus.notes.some((n) => n.includes('dispatch_effort_policy 值非法（"always"），已按 uniform_high 处理')), `实际 notes: ${JSON.stringify(bogus.notes)}`)
 })

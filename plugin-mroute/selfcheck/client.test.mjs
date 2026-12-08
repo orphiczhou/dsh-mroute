@@ -219,11 +219,14 @@ describe('mroute settings section', () => {
     let view = page.render()
 
     assert.equal(find(view, (node) => node.type === 'h3' && String(node.children?.[0] ?? '').startsWith('顶层参数')).length, 1, '顶层参数分节标题（中英并列）')
-    // 进入面板全部折叠：只渲染卡头 + 要点 chips，字段不在树里
+    // 进入面板全部折叠：只渲染卡头 + 要点 chips，字段不在树里；顶层参数卡恒展开（M4.12 起含 effort 策略下拉）
     const ids = find(view, (node) => node.props?.className === 'mroute-card-id').map((node) => text(node))
     assert.ok(ids.includes('zai-coding-cn'))
     assert.ok(ids.includes('deepseek-official'))
-    assert.equal(find(view, (node) => node.type === 'select').length, 0, '折叠态不含下拉')
+    const effortSelect = find(view, (node) => node.type === 'select' && node.props?.['aria-label'] === '思考等级策略 · dispatch_effort_policy')[0]
+    assert.equal(effortSelect.props.value, 'uniform_high', 'M4.12：effort 策略下拉（折叠态也可见，缺省 uniform_high）')
+    assert.equal(find(effortSelect, (node) => node.type === 'option').map((node) => text(node)).join(','), '统一 high,按档位,关闭', '三选项中文文案（lead 裁决⑤）')
+    assert.equal(find(view, (node) => node.type === 'select').length, 1, '折叠态只有 effort 策略一个下拉')
     const toggles = find(view, (node) => node.type === 'button' && node.props?.className === 'mroute-card-toggle')
     assert.equal(toggles.length, 2, '两张渠道卡各一枚折叠按钮')
     assert.equal(toggles[0].props['aria-expanded'], 'false')
@@ -255,7 +258,7 @@ describe('mroute settings section', () => {
     assert.equal(tierOptions.length, 3)
   })
 
-  it('saves with whole-array channel replace plus three top-level ops and bumps revision', async () => {
+  it('saves with whole-array channel replace plus four top-level ops and bumps revision', async () => {
     const page = loadSection()
     page.render()
     await page.flush()
@@ -274,6 +277,11 @@ describe('mroute settings section', () => {
     gate.props.onClick()
     view = page.render()
 
+    // 改 effort 策略下拉（M4.12 → 第 9 条 op）
+    const effortSelect = find(view, (node) => node.type === 'select' && node.props?.['aria-label'] === '思考等级策略 · dispatch_effort_policy')[0]
+    effortSelect.props.onChange({ target: { value: 'by_tier' } })
+    view = page.render()
+
     const save = find(view, (node) => node.type === 'button' && node.children?.includes('保存'))[0]
     save.props.onClick()
     await page.settle()
@@ -284,7 +292,7 @@ describe('mroute settings section', () => {
     assert.equal(call.ns, 'mroute')
     assert.equal(call.revision, 3, 'revision 来自 describe 镜像')
     const paths = call.ops.map((op) => op.path.join('.'))
-    assert.deepEqual(paths, ['channels', 'low_balance_threshold_cny', 'window_week_tight_pct', 'window_5h_hint_pct', 'quota_cache_ttl_seconds', 'enforce_gate', 'model_aliases', 'model_ratings'])
+    assert.deepEqual(paths, ['channels', 'low_balance_threshold_cny', 'window_week_tight_pct', 'window_5h_hint_pct', 'quota_cache_ttl_seconds', 'dispatch_effort_policy', 'enforce_gate', 'model_aliases', 'model_ratings'])
     const channelsOp = call.ops.find((op) => op.path.join('.') === 'channels')
     assert.equal(channelsOp.value.length, 2, '数组整替：两条渠道全量回写')
     assert.equal(channelsOp.value[0].id, 'zai-coding-cn')
@@ -293,6 +301,8 @@ describe('mroute settings section', () => {
     assert.equal(channelsOp.value[1].quota_account_verified, true, '未编辑字段原样保留')
     const enforceOp = call.ops.find((op) => op.path.join('.') === 'enforce_gate')
     assert.equal(enforceOp.value, true)
+    const effortOp = call.ops.find((op) => op.path.join('.') === 'dispatch_effort_policy')
+    assert.equal(effortOp.value, 'by_tier', 'M4.12：策略选择随保存写回')
     // 空 capability 省略（对齐种子形状）
     assert.equal(Object.hasOwn(channelsOp.value[1], 'capability'), false)
     assert.deepEqual(channelsOp.value[0].capability, { coding: 'excellent' })
@@ -366,8 +376,8 @@ describe('mroute settings section', () => {
     assert.match(text(rows[0]), /zai-coding-cn/)
     assert.match(text(rows[0]), /monthly · domestic_sota · priority 90/)
     assert.match(text(rows[1]), /deepseek-official/)
-    // 渠道卡仍全折叠：预览不引入任何下拉（select 计数保持 0）
-    assert.equal(find(view, (node) => node.type === 'select').length, 0)
+    // 渠道卡仍全折叠：预览不引入任何下拉（select 只有顶层参数卡恒可见的 effort 策略一枚）
+    assert.equal(find(view, (node) => node.type === 'select').length, 1)
   })
 
   it('edits canonical-model capability with six selects (incl. none) and saves as model_ratings', async () => {
@@ -409,7 +419,7 @@ describe('mroute settings section', () => {
     await page.settle()
     assert.equal(page.mutateCalls.length, 1)
     const call = JSON.parse(JSON.stringify(page.mutateCalls[0]))
-    assert.deepEqual(call.ops.map((op) => op.path.join('.')), ['channels', 'low_balance_threshold_cny', 'window_week_tight_pct', 'window_5h_hint_pct', 'quota_cache_ttl_seconds', 'enforce_gate', 'model_aliases', 'model_ratings'])
+    assert.deepEqual(call.ops.map((op) => op.path.join('.')), ['channels', 'low_balance_threshold_cny', 'window_week_tight_pct', 'window_5h_hint_pct', 'quota_cache_ttl_seconds', 'dispatch_effort_policy', 'enforce_gate', 'model_aliases', 'model_ratings'])
     const ratingsOp = call.ops.find((op) => op.path.join('.') === 'model_ratings')
     assert.deepEqual(ratingsOp.value, { 'glm-4.6': { coding: 'excellent' } }, '按规范名落 model_ratings')
     assert.equal(Object.hasOwn(call.ops[0].value[0], 'model_capability'), false, '渠道级旧字段不再由面板写入')
@@ -585,7 +595,7 @@ describe('mroute settings section', () => {
     assert.equal(page.mutateCalls.length, 1)
     const call = JSON.parse(JSON.stringify(page.mutateCalls[0]))
     assert.equal(call.ops.some((op) => op.path.join('.').startsWith('dynamic_snapshot')), false, 'ops 不含 dynamic_snapshot')
-    assert.equal(call.ops.length, 8, 'ops 仍为 8 条（M4.8 形状不变）')
+    assert.equal(call.ops.length, 9, 'ops 为 9 条（M4.8 形状 + M4.12 dispatch_effort_policy）')
     const after = page.plugin.__mroute.formFromView(withSnapshot)
     assert.equal(after.dynamic_snapshot.rows.length, 2, 'formFromView 仍读回快照（保存链不触碰该字段）')
 

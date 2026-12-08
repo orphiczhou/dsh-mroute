@@ -248,6 +248,18 @@ export const Config = z.object({
    */
   quota_cache_ttl_seconds: z.number().min(5).max(3600).default(60).volatile(),
   /**
+   * dispatch_effort_policy（M4.12 / 任务书 m4.12-effort-hint.md §3.1）：mroute_dispatch_plan
+   * 行尾 effort 建议策略。uniform_high=每行 'high'；by_tier=overseas_sota→'max'、其余→'high'
+   * （未知 tier 兜底 'high'）；off=不发 effort 键（文本行尾也不带）。缺省 uniform_high；
+   * 闭集外值读侧按 uniform_high 归一（lib/effort-policy.js normalizeEffortPolicy，宽容不抛）。
+   * 机制依据：显式填 provider/model 而不给 effort 时父会话思考档位不被继承
+   * （@deepseek-ai/dsh-tool-subagent/lib/index.js:449 inheritParentReasoningEffort）。
+   * advisory-only：只影响预检清单的建议文本与结构化 effort 字段，不参与排序、不接线
+   * tools.guard、不改写任何请求——effort 是否采纳由会话决定；被 UNSUPPORTED_REASONING_EFFORT
+   * 拒绝时以 list_subagent_models {provider,model} 查询为准。
+   */
+  dispatch_effort_policy: z.union(['uniform_high', 'by_tier', 'off']).default('uniform_high').volatile(),
+  /**
    * model_aliases（M4.6 / 07 §3 方案 A）：跨渠道模型归并映射。
    * 形状 = { [渠道 id]: { [该渠道模型 id]: 规范名 } }；缺省 {} = 未归并（每个 id 自反）。
    * 写入面仅两处：设置面板「模型归并」卡整表 set、model_route_alias_suggest apply 合并写。
