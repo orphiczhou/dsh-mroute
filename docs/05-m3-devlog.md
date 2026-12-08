@@ -1354,3 +1354,43 @@ run_id 与落盘（`C:\Users\sir_c\.dsh\mroute\eval-history\`）：
 - **真机复核（10:19:07Z）**：`plugin_manager set_bundle` 关→开均 applied 后，`model_route_query` 输出 zai-coding-cn **降到 #5** 并带 `⚠ 动态沉底: 5h 窗口 100%（≥100% 已用尽，沉底）（不阻断）`；#1 变为 `opencode`（5h 2% · 本周 0% · 本月 0%），#2–#4 为 deepseek-official / deepseek-account（⚠ disabled）/ xiaomi，第 6/7 仍是 SOTA 额度门关闭的两条。`meta.dynamic_thresholds` 现为 `{window_week_tight_pct:98, window_5h_hint_pct:95, window_5h_tight_pct:100, low_balance_cny:10}`。
 - **边界与不变项**：5h 在 95–99.9 仍是「只提示不沉底」；不新增排序键（沿用 dynamicTight 通道）；不改 `routes[]` 结构；advisory-only，不剔除不阻断；面板阈值可改（改小如 90 更早沉底）。
 - **skill 同步**：`skills/mroute-dispatch/SKILL.md:98` 与 `references/tools.md:104` 补 `window_5h_tight_pct`；`node check.mjs` OK 并复制到 `C:\Users\sir_c\.dsh\skills\mroute-dispatch\`（SHA256 一致 3B7A22EE…）。
+
+## 30. M4.16：统一「不可派遣」标记 + 建议树视图（2026-12-08，lead）
+
+### 30.1 需求与裁决
+
+- 用户在看完「动态模型建议结构树」后追问：「**sota 模型为啥不在建议树里面？**」——根因是当时那张树抄自 `model_route_query` 的 `models_index`：该视图按设计**只列 ≥2 渠道的规范名**（`buildModelsIndex` 降噪），所以仅存在于单一渠道的 SOTA 模型（`claude-fable-5-2`/`gemini-4-argon`/`gemini-4-carbon`/`grok-4.7` 在 `opencodegosota`，`mimo-v2.6-pro` 在 `xiaomi`，`glm-5.3`/`glm-5.4` 在 `zai-coding-cn`）都被滤掉；而 `mroute_dispatch_plan view=models` 是全量的（含单渠道），所以真正的树必须以它为数据源。
+- 另一个不一致：月套餐额度门关闭（`sota_closed`）在渠道表打 `⛔`，而动态沉底（`tight`，周窗口/5h/低余额）只打 `⚠`——用户问「⛔ 和 ⚠ 到底哪个不能用」。
+- **用户裁决**：「按你的建议 A+C」（A＝树以 dispatch plan 模型视图为唯一数据源；C＝把树做成工具参数 `view: "tree"`）。同轮另确认「把月套餐 ⛔ 与 5h 沉底统一成同一套视觉标记」。
+
+### 30.2 统一语义（M4.16）
+
+| 标记 | 含义 | 结构化字段 |
+|---|---|---|
+| `⛔` | **当前不可派遣**：额度门关闭（`sota_closed`）**或**动态沉底（`tight`） | `dispatchable: false` + `unavailable_reason: "gate" | "tight"` |
+| `⚠` | 可派遣但有告警（disabled / 5h 提示档 / 目录漂移…） | `warnings[]` 非空且 `dispatchable !== false` |
+| 无 | 正常 | — |
+
+行尾仍给「理由」（`（额度门关闭）` / `（≥98% 沉底）` 等），所以统一标记不丢信息。
+
+### 30.3 改动（`plugin-mroute/lib/tool-dispatch-plan.js`）
+
+- `:43` `VIEW_VALUES = ['models', 'channels', 'both', 'tree']`（schema enum ``:449` 与入参校验 `:590-591` 自动跟随）。
+- `rowOf`（`:120-138`）：新增 `gateClosed` / `tight` 判定，行字段补 `tight`（仅沉底时）、`dispatchable`、`unavailable_reason`。
+- `buildModelsView`（`:184-195`）：`unusable = row.dispatchable === false || row.sota_closed === true || row.tight === true` → `state: 'closed' | 'warn' | 'ok'`、`dispatchable`、`unavailable_reason`；组级 `dispatchable = entries.some(e => e.dispatchable !== false)`。
+- 文本：模型段 `mark` 由 `state`/`dispatchable` 派生（`⛔`/`⚠`/空），渠道表行首 `⛔ ` 由 `dispatchable === false || sota_closed === true` 派生；图例与脚注改为「⛔=当前不可派遣（额度门关闭，或动态沉底：周窗口打满/5h 用尽/低余额——两种都别派，见行尾理由）」。
+- **新增 `renderTreeBody(value)`**：`view=tree` 时输出三段——「可派遣模型（N）」/「不可派遣模型（M，全部渠道 ⛔）」/「渠道序列（可直接粘贴 assignee）」，末尾「建议：起步 #N p/m，effort=…；不可派遣 X 条」，无可用渠道时给「省略 assignee 继承父路由」。数据源就是同一份 `models[]`，不重算排序。
+- schema：`channels[]` 行增 `tight`/`dispatchable`/`unavailable_reason`；`models[].channels[]` 同三项，`state` 描述改「closed=当前不可派遣（额度门或动态沉底）」。
+
+### 30.4 自检与真机
+
+- `node --check lib/tool-dispatch-plan.js` 0；`npm.cmd run check` exit 0；`npm.cmd run selfcheck` **208/208**（206 基线 + 两例：`view=tree` 必建 models 且文本含三段；手造 tight+gate 两行时断言「不可派遣模型（1，全部渠道 ⛔）」「本清单内无可用渠道」，并 `/^\s+[├└]─ #\d+ ⛔/` 命中 2 行）。
+- `selfcheck/quota-gate.test.mjs:436-437` 的两条文案断言同步为新图例/脚注。
+- 重载：`plugin_manager set_bundle` false→true 均 `application:"applied"`（warning 仍只有与本插件无关的 experimental-inspector）。改前 `view=tree` 报 `view 参数非法："tree"（允许 models|channels|both…）`＝旧模块缓存，重载后正常。
+- 真机 `view=tree`（2026-12-08T10:47Z）：可派遣模型 7 组；不可派遣模型 6 组（`glm-5.3`、`glm-5.4`、`claude-fable-5-2`、`gemini-4-argon`、`gemini-4-carbon`、`grok-4.7`，全 ⛔）；渠道序列 #1 `opencode`（🌕5h 3%）…#5 `⛔ zai-coding-cn`（🌓5h 100%）#6 `⛔ opencodegosota`（月 100%）#7 `⛔ opencode-go`（月 100%）；建议行「起步 #1 opencode/qwen3.8-flash，effort=high；不可派遣 3 条」。
+
+### 30.5 文档同步
+
+- `skills/mroute-dispatch/SKILL.md`：§二 step1 增 `view: "tree"` 用法；§三新增 ⛔ 语义条目（gate/tight 同码不同因）；§3.1 改写 `(#N⛔)`；新增 §3.2 建议树样例；§七工具表 `view` 闭集加 `tree`。
+- `skills/mroute-dispatch/references/tools.md`：`view` 行、`channels[]` 字段（`tight`/`dispatchable`/`unavailable_reason`）、`state` 语义、`dispatchable` 判定、文本渲染段（补 `renderTreeBody`）。
+- 已知取舍：①树的行序＝`models[]` 原序（不另按「可派遣数」重排）；②渠道序列仍受 `limit` 裁剪，`limit` 小于渠道数时树也只见前 N 行；③面板 chip 仍用「⚠ 沉底」文案（渲染面与工具面不共享图例），若要对齐同码可后续再改（本轮未做）。

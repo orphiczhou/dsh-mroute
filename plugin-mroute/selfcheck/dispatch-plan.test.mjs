@@ -426,7 +426,7 @@ test('§13 view 三态渲染（M4.14 §3.3）：both 含两段且渠道行与 ch
 test('§14 view 参数闭集与 schema（M4.14）：枚举三值、非法值先于 IO 报错、无 type 数组', async () => {
   const tool = dispatchTool()
   assert.equal(tool.name, TOOL_NAME)
-  assert.deepEqual(tool.parameters.properties.view.enum, ['models', 'channels', 'both'])
+  assert.deepEqual(tool.parameters.properties.view.enum, ['models', 'channels', 'both', 'tree'])
   assert.equal(typeof tool.parameters.properties.view.description, 'string')
 
   const json = JSON.stringify(tool.output.schema)
@@ -441,4 +441,41 @@ test('§14 view 参数闭集与 schema（M4.14）：枚举三值、非法值先�
   const ioTrap = dispatchTool({ registry: new Proxy({}, { get() { throw new Error('registry IO must not happen') } }) })
   await assert.rejects(ioTrap.execute({ view: 'all' }, EXEC), /mroute_dispatch_plan: view 参数非法/)
   await assert.rejects(ioTrap.execute({ view: 1 }, EXEC), /view 参数非法/)
+})
+
+test('§17 view=tree：建议树头 + 可派遣段 + 渠道序列 + 起步建议', async () => {
+  const plan = await dispatchTool().execute({ view: 'tree' }, EXEC)
+  assert.ok(Array.isArray(plan.models), 'tree 也要构建模型段')
+  const text = renderDispatchPlan(plan, 'tree')
+  assert.ok(text.split('\n').some((line) => line.startsWith('建议树（模型 → 渠道')), text)
+  assert.ok(text.includes('可派遣模型（'), text)
+  assert.ok(text.includes('渠道序列（可直接粘贴 assignee）'), text)
+  assert.ok(/建议：起步 #\d+ \S+\/\S+/.test(text), text)
+})
+
+test('§17 view=tree：tight 与 gate 同码 ⛔、全不可派遣时提示继承父路由', () => {
+  const value = {
+    queried_at: '2026-12-08T00:00:00.000Z',
+    snapshot_at: null,
+    machine_count: 0,
+    pool_count: 2,
+    effort_policy: 'uniform_high',
+    models: [
+      {
+        canonical: 'glm-5.3',
+        dispatchable: false,
+        channels: [{ channel_id: 'zai-coding-cn', provider: 'zai-coding-cn', model: 'glm-5.3', rank: 1, state: 'closed', dispatchable: false, unavailable_reason: 'tight', warnings: ['动态沉底：5h 窗口 100%'] }],
+      },
+    ],
+    channels: [
+      { rank: 1, provider: 'zai-coding-cn', model: 'glm-5.3', channel_type: 'monthly', tier: 'domestic_sota', priority: 90, display: '5h 100%', state: 'machine_tight', tight: true, dispatchable: false, unavailable_reason: 'tight', warnings: ['动态沉底：5h 窗口 100%'] },
+      { rank: 2, provider: 'opencodegosota', model: 'deepseek-v4-pro', channel_type: 'monthly', tier: 'domestic_sota', priority: 85, display: '本月 100%', state: 'machine_tight', sota_closed: true, dispatchable: false, unavailable_reason: 'gate', warnings: ['动态沉底：⛔ 月套餐额度已用 100%'] },
+    ],
+    notes: [],
+  }
+  const text = renderDispatchPlan(value, 'tree')
+  assert.ok(text.includes('不可派遣模型（1，全部渠道 ⛔）'), text)
+  assert.ok(text.includes('本清单内无可用渠道'), text)
+  const markedRows = text.split('\n').filter((line) => /^\s+[├└]─ #\d+ ⛔/.test(line))
+  assert.equal(markedRows.length, 2, text)
 })

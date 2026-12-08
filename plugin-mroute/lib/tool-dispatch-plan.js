@@ -38,8 +38,9 @@ export const FRESH_SECONDS = 300
 
 const CHANNEL_TYPE_VALUES = ['monthly', 'voucher', 'prepaid']
 const RANK_LABEL = { 0: 'none', 1: 'fair', 2: 'good', 3: 'excellent' }
-/** M4.14 输出视图闭集：both=缺省（先模型段后渠道表）；channels=等价旧行为；models=只渲染模型段。 */
-const VIEW_VALUES = ['models', 'channels', 'both']
+/** M4.14 输出视图闭集：both=缺省（先模型段后渠道表）；channels=等价旧行为；models=只渲染模型段；
+ * M4.16 tree=建议树（A+C 裁决 2026-12-08：单一数据源＝模型优先视图，含单渠道模型与 ⛔ 标记）。 */
+const VIEW_VALUES = ['models', 'channels', 'both', 'tree']
 
 /**
  * need 无匹配时的行尾诊断（任务书示例 `⚠ 无匹配（vision:无）`）：对每个 need 维度看该渠道
@@ -117,6 +118,11 @@ function rowOf(route, index, need, registry, aliases, ratingTable, policy) {
   if (route.warning) warnings.push(`warning=${route.warning.reason}`)
   if (route.livecheck === 'unknown') warnings.push('livecheck=unknown（provider 活校验失败，已沉底）')
 
+  // M4.16 统一标记：⛔ = 当前不可派遣，两类同码不同因——
+  // gate（SOTA 月套餐额度门 closed，enforce_gate 会硬拦）与 tight（动态沉底：周窗口打满/5h 用尽/
+  // 低余额，派进去会中途失败）。⚠ 仍是「可派遣但有告警」（disabled/目录漂移/hint 提示）。
+  const gateClosed = route.sota_gate?.state === 'closed'
+  const tight = route.dynamic?.state === 'tight'
   return {
     rank: index + 1,
     provider: route.provider,
@@ -128,9 +134,12 @@ function rowOf(route, index, need, registry, aliases, ratingTable, policy) {
     state: balanceStateOf(route),
     ...(fit !== null && min !== null ? { fit, min } : {}),
     ...(effort !== null ? { effort } : {}),
-    // M4.13：SOTA 月套餐额度门 closed 行标记（⛔ 前缀与脚注的渲染依据；closed 的完整 reason
-    // 原文在 dynamic 沉底 warnings 里——assembleRouteTable 已把 gate.reason 注入 dynamic.reasons）。
-    ...(route.sota_gate?.state === 'closed' ? { sota_closed: true } : {}),
+    // M4.13 兼容键：closed 的完整 reason 原文在 dynamic 沉底 warnings 里（assembleRouteTable 已把
+    // gate.reason 注入 dynamic.reasons）。
+    ...(gateClosed ? { sota_closed: true } : {}),
+    ...(tight ? { tight: true } : {}),
+    dispatchable: !(gateClosed || tight),
+    ...(gateClosed ? { unavailable_reason: 'gate' } : tight ? { unavailable_reason: 'tight' } : {}),
     warnings,
   }
 }
@@ -176,15 +185,22 @@ export function buildModelsView(pool, poolRows, need, registry, ratingTable) {
     for (const entry of group.channels) {
       const found = routeRowByChannel.get(entry.channel_id)
       if (found === undefined || found.row === undefined) continue
+      const unusable = found.row.dispatchable === false || found.row.sota_closed === true || found.row.tight === true
+      const reason = found.row.unavailable_reason === 'gate' || found.row.sota_closed === true
+        ? 'gate'
+        : found.row.unavailable_reason === 'tight' || found.row.tight === true ? 'tight' : undefined
       const item = {
         channel_id: entry.channel_id,
         provider: found.route.provider,
         model: entry.channel_model,
         rank: entry.rank,
-        // 状态标记（M4.14 增量）：与渠道表同一行（rowOf 产物）同源推导，禁二次计算——
-        // closed=该渠道被 SOTA 额度门关闭（渠道表 ⛔ 类，row.sota_closed）；warn=该行有
-        // warnings（disabled/动态沉底/提示等）；其余 ok。closed 优先于 warn（额度停用信号强）。
-        state: found.row.sota_closed === true ? 'closed' : found.row.warnings.length > 0 ? 'warn' : 'ok',
+        // 状态标记（M4.14 增量 / M4.16 统一）：与渠道表同一行（rowOf 产物）同源推导，禁二次计算——
+        // closed=该渠道被 SOTA 额度门关闭（渠道表 ⛔ 类，row.sota_closed）；warn=该行有 warnings
+        // （disabled/动态沉底/提示等）；其余 ok。dispatchable 与 unavailable_reason 直接沿用行级
+        // 判定（M4.16：tight 也是不可派遣，与 gate 同码 ⛔、不同因）。
+        state: unusable ? 'closed' : found.row.warnings.length > 0 ? 'warn' : 'ok',
+        dispatchable: !unusable,
+        ...(reason === 'gate' ? { unavailable_reason: 'gate' } : reason === 'tight' ? { unavailable_reason: 'tight' } : {}),
       }
       if (typeof found.row.effort === 'string') item.effort = found.row.effort
       if (need !== null) {
@@ -211,8 +227,9 @@ export function buildModelsView(pool, poolRows, need, registry, ratingTable) {
     models.push({
       canonical: group.canonical,
       ...(hasRatings ? { ratings: group.ratings } : {}),
-      // 组级可派性（M4.14 增量）：全部渠道 state==='closed' → false；有任一非 closed 渠道 → true。
-      dispatchable: entries.some((entry) => entry.state !== 'closed'),
+      // 组级可派性（M4.14 增量 / M4.16 统一）：全部渠道 dispatchable===false（gate 或 tight）→
+      // false；有任一可派遣渠道 → true。
+      dispatchable: entries.some((entry) => entry.dispatchable !== false),
       channels: entries,
     })
   }
@@ -241,6 +258,65 @@ function needTailOf(group) {
  * 脚注（完整诊断表归 model_route_query）。view=channels 时与 M4.13 文本逐行一致（无模型段、
  * 无「渠道表」标题、无模型视图脚注行）；view=models 时只渲染模型段与通用脚注。
  */
+/**
+ * M4.16 建议树（A+C 裁决 2026-12-08）：单一数据源＝模型优先视图（含单渠道模型），再挂渠道序列。
+ * 纯读 value（execute 已按 view!=='channels' 构建 models），不重算排序、不二次判定可派性。
+ */
+function renderTreeBody(value) {
+  const lines = []
+  lines.push('建议树（模型 → 渠道；⛔=不可派遣，⚠=可派遣但有告警）')
+  const groups = Array.isArray(value.models) ? value.models : []
+  const usable = groups.filter((group) => group?.dispatchable !== false)
+  const unusable = groups.filter((group) => group?.dispatchable === false)
+  const groupLine = (group) => {
+    const dims = ratingsDimsText(group?.ratings ?? null)
+    const head = `${group?.dispatchable === false ? '⛔ ' : ''}${group.canonical}${dims ? ` [${dims}]` : ''}`
+    const kids = (Array.isArray(group?.channels) ? group.channels : []).map((entry) => {
+      const bad = entry?.dispatchable === false || entry?.state === 'closed'
+      const mark = bad ? '⛔' : entry?.state === 'warn' ? '⚠' : ''
+      return `${entry.channel_id}(#${entry.rank}${mark})→${entry.model}`
+    })
+    return `${head} : ${kids.join(', ')}${needTailOf(group)}`
+  }
+  if (groups.length === 0) {
+    lines.push('└─ （无模型：渠道池为空或 need 过滤后无满足项）')
+  } else {
+    if (usable.length > 0) {
+      lines.push(`├─ 可派遣模型（${usable.length}）`)
+      usable.forEach((group, index) => {
+        lines.push(`${index === usable.length - 1 ? '│   └─' : '│   ├─'} ${groupLine(group)}`)
+      })
+    }
+    if (unusable.length > 0) {
+      lines.push(`└─ 不可派遣模型（${unusable.length}，全部渠道 ⛔）`)
+      unusable.forEach((group, index) => {
+        lines.push(`${index === unusable.length - 1 ? '    └─' : '    ├─'} ${groupLine(group)}`)
+      })
+    }
+  }
+  const rows = Array.isArray(value.channels) ? value.channels : []
+  const isUsable = (row) => row.dispatchable !== false && row.sota_closed !== true
+  if (rows.length > 0) {
+    lines.push('渠道序列（可直接粘贴 assignee）')
+    rows.forEach((row, index) => {
+      const prefix = index === rows.length - 1 ? '    └─' : '    ├─'
+      const mark = isUsable(row) ? (row.warnings.length > 0 ? '⚠' : '') : '⛔'
+      const icon = iconForRow(row)
+      const effortText = row.effort !== undefined ? ` effort=${row.effort}` : ''
+      lines.push(`${prefix} #${row.rank} ${mark}${mark === '' ? '' : ' '}${row.provider} / ${row.model} · ${row.channel_type}/${row.tier}/${row.priority} · ${icon} ${row.display}${effortText}`.replace(/ {2,}/g, ' '))
+    })
+  }
+  const firstUsable = rows.find(isUsable)
+  if (firstUsable !== undefined) {
+    const effortText = firstUsable.effort !== undefined ? `，effort=${firstUsable.effort}` : ''
+    const blocked = rows.length - rows.filter(isUsable).length
+    lines.push(`建议：起步 #${firstUsable.rank} ${firstUsable.provider}/${firstUsable.model}${effortText}；不可派遣 ${blocked} 条（⛔ 行逐条见理由）。`)
+  } else {
+    lines.push('建议：本清单内无可用渠道——省略 assignee 继承父路由，或先处理额度/窗口。')
+  }
+  return lines
+}
+
 export function renderDispatchPlan(value, view = 'both') {
   // M4.14 视图闭集（execute 已校验；render 读侧宽容：缺省/越界值按 both 处理，不抛）。
   const mode = VIEW_VALUES.includes(view) ? view : 'both'
@@ -262,10 +338,17 @@ export function renderDispatchPlan(value, view = 'both') {
   const policy = EFFORT_POLICIES.includes(value.effort_policy) ? value.effort_policy : 'uniform_high'
   const policyDesc = policy === 'by_tier' ? 'overseas_sota→max，其余→high' : policy === 'off' ? '行尾不带 effort' : '每行 effort=high'
   lines.push(`策略：思考等级 ${policy}——${policyDesc}（改顶层 dispatch_effort_policy：uniform_high / by_tier / off）`)
+  // M4.16：view=tree 走建议树（单一数据源＝模型优先视图，含单渠道模型；再挂渠道序列与起步建议）。
+  if (mode === 'tree') {
+    for (const line of renderTreeBody(value)) lines.push(line)
+    lines.push('用法：按顺序把 provider/model 填进 subagent/tree_dispatch 的 assignee；被宿主策略门拒绝就换下一项；全被拒则省略 assignee 继承父路由。')
+    lines.push('标记：⛔=当前不可派遣（额度门关闭或动态沉底，见行尾理由）；⚠=可派遣但有告警；🌕/🌓/💰 同渠道表图例。')
+    return lines.join('\n')
+  }
   // M4.14 模型优先段：同一模型多渠道时按推荐序列出全部可用渠道（含归并前渠道原始模型 id），
   // 单渠道模型也列出；无档位组省略方括号；need 时行尾带最佳渠道 fit/min（needTailOf）。
-  // M4.14 增量（状态标记）：渠道引用后缀 closed→⛔ / warn→⚠ / ok→无标记（读侧宽容：非法/缺失按无标记）；
-  // 组级 dispatchable===false（全部渠道 closed）→ 模型行首 ⛔ 提示不可派。
+  // M4.14 增量（状态标记）/ M4.16 统一：渠道引用后缀不可派遣（gate 或 tight）→⛔ / 有告警→⚠ /
+  // 其余无标记（读侧宽容：非法/缺失按无标记）；组级 dispatchable===false（全部渠道不可派遣）→ 模型行首 ⛔。
   if (showModels) {
     lines.push('按统一模型名（模型 → 可用渠道，按推荐序）')
     const groups = Array.isArray(value.models) ? value.models : []
@@ -276,7 +359,8 @@ export function renderDispatchPlan(value, view = 'both') {
       const dims = ratingsDimsText(group?.ratings ?? null)
       const list = (Array.isArray(group?.channels) ? group.channels : [])
         .map((entry) => {
-          const mark = entry?.state === 'closed' ? '⛔' : entry?.state === 'warn' ? '⚠' : ''
+          const unusable = entry?.dispatchable === false || entry?.state === 'closed'
+          const mark = unusable ? '⛔' : entry?.state === 'warn' ? '⚠' : ''
           return `${entry.channel_id}(#${entry.rank}${mark})→${entry.model}`
         })
         .join(', ')
@@ -296,23 +380,27 @@ export function renderDispatchPlan(value, view = 'both') {
           .filter((part) => part !== '').join('  ')
         const effortText = row.effort !== undefined ? `  effort=${row.effort}` : ''
         const tail = row.warnings.length > 0 ? `  ⚠ ${row.warnings.join('；')}` : ''
-        // M4.13：SOTA 月套餐额度门 closed → 行首 ⛔（额度停用信号强于 ⚠ 需注意）。
-        const sotaMark = row.sota_closed === true ? '⛔ ' : ''
-        lines.push(`${row.rank}. ${sotaMark}${row.provider} / ${row.model}  ${badge}${reading ? `  ${reading}` : ''}${effortText}${tail}`)
+        // M4.13 起行首 ⛔；M4.16 统一：不可派遣（gate 或 tight）同码 ⛔，原因见行尾理由
+        // （gate 含「⛔ 月套餐额度已用…」、tight 含「动态沉底：5h/本周…」）。
+        const unusableMark = row.dispatchable === false || row.sota_closed === true ? '⛔ ' : ''
+        lines.push(`${row.rank}. ${unusableMark}${row.provider} / ${row.model}  ${badge}${reading ? `  ${reading}` : ''}${effortText}${tail}`)
       }
     }
   }
   lines.push('用法：按顺序把 provider/model 填进 subagent/tree_dispatch 的 assignee；被宿主策略门拒绝就换下一项；全被拒则省略 assignee 继承父路由。')
-  lines.push('标记：🌕=运行态正常　🌓=有窗口告警（沉底/提示见理由）　💰=金额型　⚠=需注意（无匹配/未核实/数据非机读）　⛔=SOTA 月套餐额度已停用（closed）')
+  lines.push('标记：🌕=运行态正常　🌓=有窗口告警（沉底/提示见理由）　💰=金额型　⚠=可派遣但有告警（无匹配/未核实/数据非机读/hint 提示）　⛔=当前不可派遣（SOTA 月套餐额度门关闭，或动态沉底：周窗口打满/5h 用尽/低余额——两种都别派，见行尾理由）')
   lines.push('思考等级：把行尾 effort 填进 subagent 顶层 reasoning_effort 或 tree_dispatch 的 assignee.effort；被 UNSUPPORTED_REASONING_EFFORT 拒绝时先用 list_subagent_models {provider,model} 查该模型可用档位。')
   // M4.14：模型视图脚注（模型段渲染时才出现——view=channels 与改动前文本逐行一致）。
   if (showModels) {
-    lines.push('模型视图：同一模型在多个渠道可用时按渠道推荐序排列；单渠道模型也会列出。⛔=该模型/渠道当前不可派遣（额度门关闭），⚠=有告警。')
+    lines.push('模型视图：同一模型在多个渠道可用时按渠道推荐序排列；单渠道模型也会列出。⛔=该模型/渠道当前不可派遣（额度门关闭或动态沉底），⚠=有告警但可派遣。')
   }
-  // M4.13：SOTA 月套餐额度门说明行（仅当渠道表渲染且本清单内出现 closed 行时——零噪音纪律；
-  // view=models 时 ⛔ 信号已在模型段渠道项 warnings 内联（动态沉底 reason），不再单独出脚注）。
-  if (showTable && value.channels.some((row) => row.sota_closed === true)) {
-    lines.push('SOTA 额度门：⛔ 行的月套餐额度已停用（closed，已沉底，不要派遣到该 provider）；enforce_gate=true 时派遣会被硬拦——按顺序用下一项。')
+  // M4.13/M4.16：不可派遣说明行（仅当渠道表渲染且本清单内出现不可派遣行时——零噪音纪律；
+  // view=models 时 ⛔ 信号已在模型段渠道项内联，不再单独出脚注）。
+  if (showTable && value.channels.some((row) => row.dispatchable === false || row.sota_closed === true)) {
+    const hasGate = value.channels.some((row) => row.sota_closed === true)
+    const hasTight = value.channels.some((row) => row.tight === true)
+    const why = [hasGate ? '月套餐额度门关闭（enforce_gate=true 时会被硬拦）' : '', hasTight ? '动态沉底（周窗口≥98%/5h≥阈值/余额低于下限——派进去会中途失败）' : ''].filter(Boolean).join('、')
+    lines.push(`⛔ 说明：不可派遣行 = ${why}；已沉底，按顺序用下一项。`)
   }
   return lines.join('\n')
 }
@@ -398,7 +486,7 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
               additionalProperties: false,
               properties: {
                 canonical: { type: 'string' },
-                dispatchable: { type: 'boolean', description: 'false=全部渠道 closed（当前不可派遣）；true=有任一非 closed 渠道。' },
+                dispatchable: { type: 'boolean', description: 'false=全部渠道不可派遣（额度门关闭或动态沉底）；true=有任一可派遣渠道。' },
                 ratings: {
                   type: 'object',
                   additionalProperties: false,
@@ -421,7 +509,9 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
                       provider: { type: 'string' },
                       model: { type: 'string' },
                       rank: { type: 'integer' },
-                      state: { type: 'string', enum: ['ok', 'warn', 'closed'], description: '与渠道表同一行同源：closed=SOTA 额度门关闭（⛔）；warn=该行有 warnings（⚠）；ok=正常。' },
+                      state: { type: 'string', enum: ['ok', 'warn', 'closed'], description: '与渠道表同一行同源：closed=当前不可派遣（额度门关闭或动态沉底，⛔）；warn=该行有 warnings（⚠，仍可派遣）；ok=正常。' },
+                      dispatchable: { type: 'boolean', description: 'false=该渠道当前不可派遣（unavailable_reason 说明原因）；true=可派遣。' },
+                      unavailable_reason: { type: 'string', enum: ['gate', 'tight'], description: '不可派遣原因：gate=SOTA 月套餐额度门关闭；tight=动态沉底（周窗口打满/5h 用尽/低余额）。' },
                       effort: { type: 'string', enum: ['high', 'max'] },
                       fit: { type: 'integer' },
                       min: { type: 'integer' },
@@ -462,6 +552,9 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
                 min: { type: 'integer' },
                 effort: { type: 'string', enum: ['high', 'max'] },
                 sota_closed: { type: 'boolean' },
+                tight: { type: 'boolean', description: 'true=该渠道动态沉底（周窗口打满/5h 用尽/低余额）。' },
+                dispatchable: { type: 'boolean', description: 'false=当前不可派遣（额度门关闭或动态沉底），与行首 ⛔ 同源。' },
+                unavailable_reason: { type: 'string', enum: ['gate', 'tight'] },
                 warnings: { type: 'array', items: { type: 'string' } },
               },
               required: ['rank', 'provider', 'model', 'channel_type', 'tier', 'priority', 'display', 'state', 'warnings'],

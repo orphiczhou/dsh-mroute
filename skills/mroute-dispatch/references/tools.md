@@ -14,18 +14,18 @@
 | `need` | object，六维 `coding`/`tools`/`long_context`/`vision`/`world_knowledge`/`orchestration`，每维 `excellent|good|fair` | 省略 = 不做能力匹配 | `:344-356` |
 | `limit` | integer | 5（clamp 到 1..10） | `:357-360`, `:488-491` |
 | `channel_type` | `monthly|voucher|prepaid` | 省略 = 全部 | `:361-364`, `:492-495` |
-| `view` | `models\|channels\|both` | `both`（M4.14） | `:42`, `:365-370`, `:496-500` |
+| `view` | `models\|channels\|both\|tree` | `both`（M4.14；`tree`=建议树，M4.16） | `:43`, `:449`, `:590-591`, `:630` |
 
 出参（结构化，`:374-478` 声明、`:571-584` 生产）：
 - 顶层：`queried_at`、`snapshot_at`、`freshness_seconds`（`:515-519`）、`machine_count`、`pool_count`、`channel_type`（回显）、`need`（回显）、`notes[]`；`meta.need_filtered_models` 仅 `view≠channels` 且传 need 时出现（`:577`，整数）。
-- `channels[]` 每行：`rank`、`provider`、`model`、`channel_type`、`tier`、`priority`、`display`、`state`、`reason`、`fit`、`min`、`warnings[]`、`sota_closed`（后者仅 closed 行发）。`reason` 仅在动态沉底或 `warning` 时出现（`:526-533`）。
+- `channels[]` 每行：`rank`、`provider`、`model`、`channel_type`、`tier`、`priority`、`display`、`state`、`reason`、`fit`、`min`、`warnings[]`、`sota_closed`（仅额度门 closed 行发）、`tight`（仅动态沉底行发）、`dispatchable`（M4.16：`false`=当前不可派遣）、`unavailable_reason`（`gate`=额度门关闭 / `tight`=动态沉底）。`reason` 仅在动态沉底或 `warning` 时出现（`:526-533`）。
   - `state` 闭集 `machine|machine_tight|machine_hint|manual|unknown`（`:224`）。
 - `models[]` 每项（M4.14，`buildModelsView` `:160-219`）：`canonical`、`dispatchable`、`ratings?`（六维，无登记则省略键）、`channels[{channel_id, provider, model, rank, effort?, state, warnings?, fit?, min?}]`。
-  - `channels[].state` 闭集 `ok|warn|closed`（`:187`）：`closed` = 该渠道 `sota_closed`（SOTA 额度门关闭），优先于 `warn`（该行 `warnings` 非空）。
-  - `dispatchable` = 至少一个渠道 `state !== 'closed'`（`:215`）。
+  - `channels[].state` 闭集 `ok|warn|closed`：`closed` = 该渠道当前不可派遣（M4.16：额度门 `sota_closed` 或动态沉底 `tight`，同码 ⛔），优先于 `warn`（该行 `warnings` 非空，仍可派遣）；渠道项 `dispatchable`/`unavailable_reason` 与渠道表行同源。
+  - `dispatchable` = 至少一个渠道 `dispatchable !== false`（`:215`；M4.16 起 gate 与 tight 都算不可派遣）。
   - 组序 = 组内最小 rank 升序 → `canonical` 字典序（复用 `lib/tool-query.js:435` 的 `buildModelsIndex`）；单渠道模型也列出。
   - `need` 非空时只保留「至少一个渠道满足」的组（`:206-209`），`needFiltered` 即被滤组数。
-- 文本渲染：`renderDispatchPlan(value, view='both')` `:244-318`。头部 `:247-265`；模型段 `:267-292`（图标 `⛔ ` 行首=全 closed / `(#N⛔)`=该渠道 closed / `(#N⚠)`=warn，`:280-288`；`needTailOf` `:231-242`）；渠道表段 `:294-311`；脚注 `:313-318`（模型视图脚注 `:317`、SOTA 门脚注仅当渠道表内有 closed 行 `:314-316`）。
+- 文本渲染：`renderDispatchPlan(value, view='both')`。头部与策略行之后：`view=tree` 走 `renderTreeBody`（M4.16：可派遣/不可派遣两段 + 渠道序列 + 起步建议；数据源＝`models[]` 同一份，不重算排序）；否则模型段（`⛔ ` 行首=全不可派 / `(#N⛔)`=该渠道不可派 / `(#N⚠)`=warn）＋渠道表段（行首 `⛔ ` 同源 `dispatchable=false`）＋脚注（`⛔ 说明` 行仅当表内出现不可派遣行）。
 - 注意：结构化 `channels[]` **不含图标键**（`:302` 注释），图标只存在于文本渲染。
 
 示例：

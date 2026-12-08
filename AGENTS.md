@@ -82,7 +82,7 @@
 
 ## 7. 当前状态速览（2026-12-08）
 
-- **主项目**：`plugin-mroute` **0.15.0-m4.15**，`npm run check` exit 0、`selfcheck 206/206`；M4.15（2026-12-08 用户反馈）：5h 窗口用尽改为**沉底**——新增可配阈值 `window_5h_tight_pct`（缺省 100），95% 档仍是「只提示」，真机复核 zai-coding-cn 5h 100% 已降到 #5（devlog §29）；`mroute_dispatch_plan` 增模型优先视图（`view=both|models|channels`，deepseek-flash 多渠道归并、单渠道模型也列出；渠道项带 `state=ok|warn|closed` 与组级 `dispatchable`，文本 `(#N⛔)`/`(#N⚠)`/行首 `⛔ `；M4.14 证据 devlog §28/§28.5）。状态标记已真机复核通过（重启后 `view=models` 出现 `(#N⛔)`/`(#N⚠)`/行首 `⛔ `，M4.14）；能力档位按统一模型名手工维护（`model_ratings` 六维 + `none`），评测体系 `formal/2` 冻结存档（七模型 52/52 级证据见 `docs/13-model-eval-report-formal2.md`）。
+- **主项目**：`plugin-mroute` **0.16.0-m4.16**，`npm run check` exit 0、`selfcheck 208/208`；M4.16（2026-12-08 用户裁决「A+C」）：**统一「不可派遣」标记**——月套餐额度门（`sota_closed`）与动态沉底（`tight`）都打 `⛔`，结构化 `dispatchable=false` + `unavailable_reason=gate|tight`（`⚠` 仅剩「可派遣但有告警」）；新增 `mroute_dispatch_plan view="tree"` 建议树（可派遣/不可派遣模型两段 + 渠道序列 + 起步建议，数据源＝模型视图同一份，含单渠道 SOTA 模型；证据 devlog §30）。M4.15（2026-12-08 用户反馈）：5h 窗口用尽改为**沉底**——新增可配阈值 `window_5h_tight_pct`（缺省 100），95% 档仍是「只提示」，真机复核 zai-coding-cn 5h 100% 已降到 #5（devlog §29）；`mroute_dispatch_plan` 增模型优先视图（`view=both|models|channels`，deepseek-flash 多渠道归并、单渠道模型也列出；M4.14 证据 devlog §28/§28.5）。状态标记已真机复核通过（重启后 `view=models` 出现 `(#N⛔)`/`(#N⚠)`/行首 `⛔ `，M4.14）；能力档位按统一模型名手工维护（`model_ratings` 六维 + `none`），评测体系 `formal/2` 冻结存档（七模型 52/52 级证据见 `docs/13-model-eval-report-formal2.md`）。
 - **当前动态推荐序列**（`mroute_dispatch_plan` 真机快照 2026-12-08T10:19Z，7/7 渠道机读可用、策略 `by_tier`；随额度实时变化，以工具输出为准）：
 
   | # | 渠道 / 建议模型 | 类型·档位·优先级 | 机读额度 |

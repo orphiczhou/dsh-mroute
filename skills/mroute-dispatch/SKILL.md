@@ -18,7 +18,7 @@ mroute 是 DSH 的模型路由**建议**插件：把已登记渠道按财务优�
 
 ## 二、三步流程
 
-1. **先查**：调 `mroute_dispatch_plan`（可选 `need` / `limit` / `channel_type` / `view`；无参即可用于一般派遣）。返回分两段：**先「按统一模型名」**（同一模型在多个渠道可用时按渠道推荐序列出），**后渠道表**（可直接粘贴 assignee 的 provider/model 对）。只想看一段时用 `view: "models"` 或 `view: "channels"`。
+1. **先查**：调 `mroute_dispatch_plan`（可选 `need` / `limit` / `channel_type` / `view`；无参即可用于一般派遣）。返回分两段：**先「按统一模型名」**（同一模型在多个渠道可用时按渠道推荐序列出），**后渠道表**（可直接粘贴 assignee 的 provider/model 对）。只想看一段时用 `view: "models"` 或 `view: "channels"`；**要一眼看全貌用 `view: "tree"`**——建议树（可派遣/不可派遣模型两段 + 渠道序列 + 起步建议，M4.16）。
 2. **照抄**：按渠道表顺序，把第 1 行的 `provider` / `model` 填进派遣参数的 `assignee{provider,model}`；**同时显式给思考等级**——`subagent`/`subagent_fork` 用顶层 `reasoning_effort`，`tree_dispatch` 用 `assignee.effort`。不给就丢父级 effort（机制见 §5.1）。
 3. **降级**：被宿主策略门拒绝 → 换清单下一项；**全部被拒则省略 `assignee`**，让子会话继承父路由（此时反而会继承父 effort，见 §5.1）。
 
@@ -42,6 +42,7 @@ mroute 是 DSH 的模型路由**建议**插件：把已登记渠道按财务优�
 - `🌕` 运行态正常；`🌓` 有窗口告警（周窗口沉底或 5h 提示）；`💰` 金额型余额；manual/unknown 行无图标。
 - `fit=` 能力匹配分（need 各维档位序值之和）、`min=` 最小裕度（模型档位减需求档位的最小值）：两者越大越稳；不传 need 时两者都不出现。
 - `⚠` 尾注：无匹配、未核实（manual）、无余额登记（unknown）、stale、`warning=disabled|exhausted|low_balance`、`livecheck=unknown`。
+- **`⛔` 行首（渠道表）／`(#N⛔)`（模型段）＝当前不可派遣**：月套餐额度门关闭（`sota_closed`）**或**动态沉底（周窗口 ≥98% / 5h ≥阈值 / 余额低于下限）。结构化字段 `dispatchable=false` + `unavailable_reason=gate|tight`（M4.16 起两者同码 ⛔、原因写在行尾）。**别派**，按顺序跳下一项。
 - 新鲜度：距今 ≤300s 显示「新鲜（≤5 分钟）」；更旧显示「偏旧（>5 分钟，建议重查；距今 Ns）」。
 
 完整排序（全序，见 `plugin-mroute/lib/ranking.js:34-44`）：`livecheck=unknown` 全局沉底 → 动态 `tight` 沉底 → `channel_type`（monthly > voucher > prepaid）→ `tier`（overseas_sota > domestic_sota > bulk）→ `priority` 降序 → `id` 字典序。
@@ -56,9 +57,26 @@ mroute 是 DSH 的模型路由**建议**插件：把已登记渠道按财务优�
 
 - 一行 = 一个**统一模型名**（`model_aliases` 归并后的规范名）；组序 = 该模型最优渠道的推荐位次；组内按 `(#N)` 升序。
 - **单渠道模型也会列出**（与 `model_route_query` 模型归并视图「≥2 渠道才列」的降噪规则不同——派遣视角要给全貌）。
-- 渠道引用 `(#N⛔)` = 该渠道被 SOTA 额度门关闭；`(#N⚠)` = 该渠道有告警（disabled / 动态沉底 / 提示）；**行首 `⛔ `** = 该模型所有渠道都关闭（结构化 `models[].dispatchable=false`，别派）。
+- 渠道引用 `(#N⛔)` = 该渠道**当前不可派遣**（SOTA 额度门关闭，或动态沉底：周窗口/5h/低余额）；`(#N⚠)` = 该渠道有告警但仍可派遣（disabled / hint 提示）；**行首 `⛔ `** = 该模型所有渠道都不可派遣（结构化 `models[].dispatchable=false`，别派）。
 - 组名后 `[coding:… vision:…]` 是六维档位；无登记则整段不显示（≠ `none`）。
 - 传 `need` 时只留「至少一个渠道满足」的组，渠道引用末尾给 `fit=/min=`；`meta.need_filtered_models` 是被滤掉的组数。
+
+### 3.2 建议树（M4.16，`view: "tree"`）
+
+```
+建议树（模型 → 渠道；⛔=不可派遣，⚠=可派遣但有告警）
+├─ 可派遣模型（7）
+│   └─ deepseek-flash [six dims] : opencode(#1)→deepseek-v4.1-flash, deepseek-official(#2)→deepseek-flash, …
+└─ 不可派遣模型（6，全部渠道 ⛔）
+    └─ ⛔ glm-5.3 [six dims] : zai-coding-cn(#5⛔)→glm-5.3
+渠道序列（可直接粘贴 assignee）
+ ├─ #1 opencode / qwen3.8-flash · monthly/domestic_sota/78 · 🌕 5h 3% · 本周 1% effort=high
+ └─ #5 ⛔ zai-coding-cn / glm-5.3 · monthly/domestic_sota/90 · 🌓 5h 100% · 本周 20% effort=high
+建议：起步 #1 opencode/qwen3.8-flash，effort=high；不可派遣 3 条
+```
+
+- 数据源与 `view: "models"` **同一份**（含单渠道模型），不重算排序——树只是层级化展示。
+- 回答「现在该用谁 / 还有哪些可用」时优先用树：能同时看到「可派遣」「不可派遣及原因」「起步建议」。
 
 ## 四、need 六维（AND 语义）
 
@@ -104,7 +122,7 @@ const inheritParentReasoningEffort = providerRouteDefaults === void 0 && !hasDel
 
 | 工具 | 用途 | 关键入参 |
 |---|---|---|
-| `mroute_dispatch_plan` | 派遣前预检清单（首选） | `need` / `limit`(1..10) / `channel_type` / `view`(models\|channels\|both，默认 both) |
+| `mroute_dispatch_plan` | 派遣前预检清单（首选） | `need` / `limit`(1..10) / `channel_type` / `view`(models\|channels\|both\|tree，默认 both) |
 | `model_route_query` | 完整诊断表（routes/归并视图/告警） | `need` / `tier_min` / `capability` / `exclude_degraded` |
 | `model_route_sync_models` | 同步渠道模型目录 | `apply`（默认 false，dry-run） |
 | `model_route_alias_suggest` | 跨渠道模型归并建议 | `apply`（默认 false，dry-run） |
