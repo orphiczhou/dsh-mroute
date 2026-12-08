@@ -21,7 +21,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { readRegistry } from '../lib/registry.js'
-import { createEvalRunTool, TOOL_NAME } from '../lib/tool-eval-run.mjs'
+import { createEvalRunTool, TOOL_NAME, EFFORT_OVERRIDE_VALUES } from '../lib/tool-eval-run.mjs'
 import { runTask, choosePinnedEfforts, FINISH_WHITELIST } from '../lib/eval/runner.mjs'
 import { wilsonLowerBound, aggregateModel } from '../lib/eval/score.mjs'
 import { TASKS, EXECUTABLE_TASKS, sentinelCheck, SUITE_VERSION } from '../lib/eval/suite-lite.mjs'
@@ -123,6 +123,23 @@ function fakeLlm({ finishFor = () => null, latencyMs = 0, hangOnSignal = false }
         },
       }
     },
+  }
+}
+
+/** 档位面可定制的假 llm（M4.12b：验证 effort 覆盖/不支持报错）。 */
+function fakeLlmWithEfforts(efforts) {
+  const base = fakeLlm()
+  return {
+    calls: base.calls,
+    async resolveModelInfo(provider, model) {
+      return {
+        provider,
+        id: model,
+        name: model,
+        reasoning: { efforts: efforts.map((id) => ({ id, name: id })), defaultEffort: efforts.includes('high') ? 'high' : efforts[0] },
+      }
+    },
+    prepareCall: base.prepareCall.bind(base),
   }
 }
 
@@ -417,4 +434,111 @@ test('§16 tier 只给相对上一档：bulk→domestic_sota、domestic_sota→o
   assert.equal(top.suggest.tier, '', '顶格不提 tier（不得从 overseas 降级到 domestic）')
   assert.match(top.suggest.note, /顶格/)
   assert.equal(aggregateModel({ ...input, currentTier: '' }).suggest.tier, '', '档位未知不提')
+})
+
+// ── M4.12b：effort 覆盖参（任务书 §1）─────────────────────────────────────────
+
+test('§17 effort 覆盖生效：显式 max → 全部 target/call 钉死 max，JSONL 记录 applied_effort', async () => {
+  const dir = freshDir('effort-max')
+  const { tool, llm } = evalTool({ historyDir: dir })
+  const result = await tool.execute({ models: ['deepseek-flash', 'deepseek-v4-pro'], effort: 'max', max_calls: 3, dry_run: false }, EXEC)
+  assert.equal(result.effort_mode, 'override')
+  assert.equal(result.effort_override, 'max')
+  assert.equal(result.targets.length, 2)
+  for (const target of result.targets) assert.equal(target.effort, 'max')
+  assert.equal(result.calls_executed, 3)
+  assert.equal(llm.calls.length, 3)
+  for (const call of llm.calls) assert.equal(call.effort, 'max', '真实调用必须带钉死档 max')
+  const { records, badLines } = await readEvalRecords(result.jsonl_path)
+  assert.deepEqual(badLines, [])
+  assert.equal(records.length, 3)
+  for (const record of records) {
+    assert.equal(record.applied_effort, 'max')
+    assert.equal(record.effort_mismatch, false)
+  }
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('§18 effort 不支持档位 → 报错且零调用/零写盘；非法闭集值先于任何 IO 拒绝', async () => {
+  const dir = freshDir('effort-unsupported')
+  const llm = fakeLlmWithEfforts(['off', 'low', 'high'])
+  const written = []
+  const ctx = {
+    llm,
+    fiber: { entry: { id: 'entry' } },
+    get(name) {
+      if (name !== 'configEditor') return undefined
+      return {
+        async edit(_entry, mutator) {
+          const next = mutator({})
+          written.push(next)
+          return next
+        },
+      }
+    },
+  }
+  const tool = createEvalRunTool({ ctx, getRegistry: registryOf, livecheck: livecheckOf(), logger, readConfigValue: () => undefined, historyDir: dir })
+  await assert.rejects(
+    () => tool.execute({ models: ['deepseek-flash'], effort: 'max', dry_run: false }, EXEC),
+    /deepseek-flash.*不支持 effort=max.*可用档位 \[off, low, high\]/,
+  )
+  assert.equal(llm.calls.length, 0, '不支持档位不得发起任何模型调用')
+  assert.equal(written.length, 0, '不得写 eval_status（running/ok 都不写）')
+  assert.equal(fs.existsSync(dir), false, '不得创建证据目录')
+
+  // 非法值必须在任何 IO 之前拒绝：把注册表/活校验/configEditor 全做成会炸的探针。
+  const guardTool = createEvalRunTool({
+    ctx: { llm, get() { throw new Error('IO reached') } },
+    getRegistry() { throw new Error('IO reached') },
+    livecheck: { async check() { throw new Error('IO reached') } },
+    logger,
+    readConfigValue: () => { throw new Error('IO reached') },
+    historyDir: dir,
+  })
+  await assert.rejects(
+    () => guardTool.execute({ models: ['deepseek-flash'], effort: 'turbo', dry_run: false }, EXEC),
+    /effort 参数非法：必须是 off\|low\|high\|max/,
+  )
+  assert.equal(llm.calls.length, 0)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('§19 不传 effort：钉死档与 choosePinnedEfforts 基线逐字节一致（回归）', async () => {
+  const { tool } = evalTool()
+  const args = { models: ['deepseek-flash', 'deepseek-v4-pro'], dry_run: true }
+  const result = await tool.execute(args, EXEC)
+  const baseline = choosePinnedEfforts([
+    { key: 'deepseek-official/deepseek-flash', efforts: ['off', 'low', 'high', 'max'] },
+    { key: 'deepseek-official/deepseek-v4-pro', efforts: ['off', 'low', 'high', 'max'] },
+  ])
+  assert.equal(result.effort_override, '')
+  assert.equal(result.effort_mode, baseline.mode)
+  assert.equal(result.effort_note, baseline.note, '无 effort 时说明文本必须与基线逐字一致')
+  for (const target of result.targets) {
+    assert.equal(target.effort, baseline.effortByKey[`${target.provider}/${target.model}`])
+  }
+  // 同一入参重复预检：除 run_id（时间戳+随机尾巴）外文本逐字节一致。
+  const again = await tool.execute(args, EXEC)
+  const normalizeRunId = (text) => text.replace(/eval-\d{8}-\d{6}-[0-9a-f]{4}/g, 'RUN')
+  assert.equal(normalizeRunId(again.text), normalizeRunId(result.text))
+  assert.doesNotMatch(result.text, /覆盖档/, '不传 effort 不得出现覆盖措辞')
+})
+
+test('§20 元数据：输出与 summary JSON 记录 effort_override/effort_mode；schema 单 type + 闭集', async () => {
+  const dir = freshDir('effort-meta')
+  const { tool } = evalTool({ historyDir: dir })
+  const result = await tool.execute({ models: ['deepseek-flash'], effort: 'high', max_calls: 2, dry_run: false }, EXEC)
+  assert.equal(result.effort_override, 'high')
+  assert.equal(result.effort_mode, 'override')
+  const summary = JSON.parse(fs.readFileSync(result.summary_path, 'utf8'))
+  assert.equal(summary.effort_override, 'high')
+  assert.equal(summary.effort.mode, 'override')
+  for (const value of Object.values(summary.effort.effortByKey)) assert.equal(value, 'high')
+  assert.equal(tool.parameters.properties.effort.type, 'string', '宿主禁 type 数组')
+  assert.deepEqual(tool.parameters.properties.effort.enum, ['off', 'low', 'high', 'max'])
+  assert.deepEqual(EFFORT_OVERRIDE_VALUES, ['off', 'low', 'high', 'max'])
+  assert.equal(tool.output.schema.properties.effort_override.type, 'string')
+  assert.ok(tool.output.schema.properties.effort_mode.enum.includes('override'))
+  assert.ok(tool.output.schema.required.includes('effort_override'))
+  fs.rmSync(dir, { recursive: true, force: true })
 })

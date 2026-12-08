@@ -221,8 +221,10 @@ export const Config = z.object({
   channels: z.array(channelSchema).default(SEED_CHANNELS).volatile(),
   /**
    * enforce_gate（FR-A6-3 / NFR-0a）：阻断类能力 opt-in 开关，**缺省必须 false**（schema 断言）。
-   * M1 仅 schema 占位 + 读侧缺省（registry.js），**不接线 tools.guard、无任何 deny 路径**——
-   * advisory-only（NFR-0）：阻断仅用户显式开启且属 M6 范围。
+   * M1 仅 schema 占位 + 读侧缺省（registry.js）。M4.13 起接线**唯一的 opt-in 硬门**：
+   * true 时经 ctx.tools.guard 拦截 subagent/subagent_fork/tree_dispatch 的 assignee.provider
+   * 指向 SOTA 月套餐额度已耗尽（closed）的渠道；false（缺省）时**不注册任何 hook**、
+   * 零拦截路径（index.js apply 侧独立 try，注册失败仅 logger.warn）。
    */
   enforce_gate: z.boolean().default(false).volatile(),
   /** eval 评测子对象预留位（07 §3.2-4 / 05§5.3 验收 6）：M1 空 object 占位，M5 填充清单冻结。 */
@@ -241,6 +243,19 @@ export const Config = z.object({
   window_week_tight_pct: z.number().step(1).min(1).max(100).default(98).volatile(),
   /** window_5h_hint_pct（M4.5）：5h 窗口已用百分比达到该值时 hint（只标注不沉底），缺省 95。 */
   window_5h_hint_pct: z.number().step(1).min(1).max(100).default(95).volatile(),
+  /**
+   * sota_gate_channels（M4.13，任务书 §3.2 + lead 2026-12-08 更正）：受「SOTA 月套餐额度门」
+   * 约束的渠道 id 列表。缺省 ['opencode-go', 'opencodegosota']——**两条同账号共享同一份月套餐
+   * 额度**（raw 读数均为 5h 0% / 本周 24% / 本月 100%），按同一规则处理；用户裁决
+   * 「月额度剩 30% 以下，就不能用了」。显式置 [] = 关闭门（advisory 沉底与 enforce 硬门全停）。
+   * 门判定走 M4.5 dynamicTight 沉底通道（不新增排序键）；无窗口读数 → unknown 放行不判死。
+   */
+  sota_gate_channels: z.array(z.string()).default(['opencode-go', 'opencodegosota']).volatile(),
+  /**
+   * sota_monthly_floor_pct（M4.13）：月套餐**剩余**百分比下限，低于（≤）该值时受门渠道 closed。
+   * 缺省 30（用户裁决 2026-11-29）；范围 1–100 整数。等价判定：月已用% ≥ 100 - 下限。
+   */
+  sota_monthly_floor_pct: z.number().step(1).min(1).max(100).default(30).volatile(),
   /**
    * quota_cache_ttl_seconds（M2，任务书 §4.2）：quota 快照缓存 TTL（秒）。缺省 60——quota 插件
    * 自身每 5 分钟刷新（config.ts:135 默认 refreshIntervalMinutes=5），mroute 缓存只是去抖

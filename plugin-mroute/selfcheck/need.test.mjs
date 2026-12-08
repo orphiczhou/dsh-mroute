@@ -201,7 +201,8 @@ test('§8 不传 need：need 专属键全部缺席、routes[] 逐元素与基线
   for (const route of plain.routes) {
     assert.equal('matching_models' in route, false)
     assert.equal('suggested_model' in route, false)
-    assert.deepEqual(Object.keys(route).sort(), baseKeys, 'M4.7 键集合逐元素不变')
+    // M4.13：sota_gate 仅受门渠道（gated=true）出现，属可选键，键集合比对时排除（详见 quota-gate.test.mjs）
+    assert.deepEqual(Object.keys(route).filter((key) => key !== 'sota_gate').sort(), baseKeys, 'M4.7 键集合逐元素不变')
   }
   assert.equal('model_picks' in plain, false)
   assert.equal('capability_need' in plain.meta, false)

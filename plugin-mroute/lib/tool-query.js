@@ -67,6 +67,10 @@ import { livecheckAll, rankChannels, rankOf, TIER_RANK } from './ranking.js'
 import { appendDecisionRecord, reasonHead } from './decision-log.js'
 import { pickPlatformView } from './quota-view.js'
 import { dynamicStateOf, dynamicThresholdsOf, buildDynamicSnapshot, snapshotRowsEqual } from './dynamic-state.js'
+import {
+  sotaGateOf, sotaGateRouteOf, updateSotaGateStore,
+  DEFAULT_SOTA_GATE_CHANNELS, DEFAULT_SOTA_MONTHLY_FLOOR_PCT,
+} from './quota-gate.js'
 import { errorMessage } from './errors.js'
 
 export const TOOL_NAME = 'model_route_query'
@@ -319,7 +323,10 @@ export function renderRouteResult(value) {
     for (const route of value.routes) {
       const models = route.models.length > 0 ? ` models=[${route.models.join(', ')}]` : ''
       const flagged = route.warning || (Array.isArray(route.review_alerts) && route.review_alerts.length > 0)
-      lines.push(`${route.rank}. ${flagged ? '⚠ ' : ''}${route.channel_id} → provider=${route.provider}${models} | ${route.channel_type}/${route.tier}/priority ${route.priority} | balance=${balanceDisplayText(route)}${route.livecheck === 'unknown' ? ' | livecheck=unknown(降权)' : ''}`)
+      // M4.13：SOTA 月套餐额度门 closed → ⛔ 前缀（优先于 ⚠：额度停用是更强的「别用」信号，
+      // 与标记图例里 ⚠ 的「需注意」区分；详情见 dynamic 沉底行 reason）。
+      const prefix = route.sota_gate?.state === 'closed' ? '⛔ ' : flagged ? '⚠ ' : ''
+      lines.push(`${route.rank}. ${prefix}${route.channel_id} → provider=${route.provider}${models} | ${route.channel_type}/${route.tier}/priority ${route.priority} | balance=${balanceDisplayText(route)}${route.livecheck === 'unknown' ? ' | livecheck=unknown(降权)' : ''}`)
       lines.push(`   理由: ${route.reason}`)
       // M4.8：只在传了 need 时出现 matching_models（无匹配也出现空数组）；括号为 need 维度最低评级。
       if (Array.isArray(route.matching_models)) {
@@ -514,6 +521,7 @@ function matchingModelsOf(channel, need, aliases, ratingTable) {
 export async function assembleRouteTable({
   getRegistry, livecheck, logger, getQuota, readConfigValue,
   tierMin = null, excludeDegraded = false, capabilityKey = null, need = null,
+  sotaGateState = null,
 }) {
   const registry = getRegistry()
   const { channels } = registry
@@ -543,6 +551,18 @@ export async function assembleRouteTable({
     low_balance_cny: thresholdCny,
   })
 
+  // M4.13：SOTA 月套餐额度门配置（同源 Config volatile 双面读；缺省与 schema 一致：
+  // ['opencode-go','opencodegosota']（同账号共享同一份月套餐额度）/ 30）。非数组（未配置）→ 缺省表；
+  // 显式 [] → 门整体关闭（sotaGateChannels.length=0 跳过判定，输出与改动前 identical——零耦合红线）。
+  const rawSotaChannels = typeof readConfigValue === 'function' ? readConfigValue('sota_gate_channels') : undefined
+  const sotaGateChannels = Array.isArray(rawSotaChannels)
+    ? rawSotaChannels.filter((entry) => typeof entry === 'string')
+    : DEFAULT_SOTA_GATE_CHANNELS
+  const rawSotaFloor = typeof readConfigValue === 'function' ? readConfigValue('sota_monthly_floor_pct') : undefined
+  const sotaFloorPct = typeof rawSotaFloor === 'number' && Number.isFinite(rawSotaFloor) && rawSotaFloor >= 1 && rawSotaFloor <= 100
+    ? rawSotaFloor
+    : DEFAULT_SOTA_MONTHLY_FLOOR_PCT
+
   // 过滤（tier_min；exclude_degraded——MVP 健康状态机未上线，渠道无 degraded 字段时视为 false，
   // 未来字段就位后此过滤自动生效，不留死代码）
   const excluded = []
@@ -567,6 +587,34 @@ export async function assembleRouteTable({
     const machine = machineBalanceOf(channel, quotaView, { degraded: quotaDegraded })
     machineById.set(channel.id, machine)
     dynamicById.set(channel.id, dynamicStateOf(channel, machine, dynamicThresholds))
+  }
+
+  // M4.13：SOTA 月套餐额度门判定（rankChannels 之前：closed 注入 M4.5 dynamicTight 沉底通道，
+  // 不新增排序键、不改 ranking.js）。判定值=本月窗口优先（无月标签退到最大窗口用量，lead
+  // 2026-12-08 窗口层级口径）；无窗口读数 → unknown 放行不沉底（数据缺失不判死红线）。
+  // 门关闭（sota_gate_channels=[]）或无受门渠道 → 本段整体跳过，输出与改动前 identical。
+  const sotaGateById = new Map()
+  if (sotaGateChannels.length > 0) {
+    for (const channel of pool) {
+      if (!sotaGateChannels.includes(channel.id)) continue
+      const machine = machineById.get(channel.id)
+      const gate = sotaGateOf({
+        channelId: channel.id,
+        balance: machine && machine.use === 'machine' ? machine.view : null,
+        channels: sotaGateChannels,
+        floorPct: sotaFloorPct,
+      })
+      sotaGateById.set(channel.id, gate)
+      if (gate.gated && gate.state === 'closed') {
+        const prev = dynamicById.get(channel.id) ?? { state: 'ok', reasons: [], metrics: {} }
+        dynamicById.set(channel.id, {
+          state: 'tight',
+          // SOTA 门 reason 前置（判定主因在前，周窗口/低余额等既有动态原因跟在后）。
+          reasons: [gate.reason, ...prev.reasons],
+          metrics: { ...prev.metrics, month_pct: gate.used_pct },
+        })
+      }
+    }
   }
 
   const { ranked, reasonFor } = rankChannels(pool, liveById, dynamicById)
@@ -672,6 +720,12 @@ export async function assembleRouteTable({
         reasons: [...dynamic.reasons],
         metrics: { ...dynamic.metrics },
       },
+      // sota_gate（M4.13 可选键）：仅受门渠道出现（gated=true 恒发 gated/state/floor_pct，
+      // used_pct/remaining_pct/basis/reason/windows 按值条件发）。closed 已注入上面 dynamic tight；
+      // unknown/ok 只透出状态不沉底。门关闭/无受门渠道时键完全不出现（零耦合）。
+      ...(sotaGateById.has(channel.id)
+        ? { sota_gate: sotaGateRouteOf(sotaGateById.get(channel.id)) }
+        : {}),
       reason: reasonFor(entry) + capabilityNoteOf(channel, capabilityKey),
       note: noteOf(channel, live, quotaNote),
       // advisory-only：warning 条目保留在表中——不沉底、不出列、不阻断（rank 按原序不变）
@@ -699,6 +753,10 @@ export async function assembleRouteTable({
     || (a.canonical < b.canonical ? -1 : a.canonical > b.canonical ? 1 : 0))
   const modelPicks = picks.map(({ fit, minMargin, ...pick }) => pick)
 
+  // M4.13：把当次门判定写入共享 store（enforce_gate 硬门的同步数据源：guard 不能 await quota，
+  // 只消费这里的缓存；过期 >300s 自动失效放行）。无 sotaGateState（旧装配面/单测）→ 跳过零侵入。
+  if (sotaGateState && typeof sotaGateState === 'object') updateSotaGateStore(sotaGateState, routes)
+
   return {
     registry,
     aliases,
@@ -721,7 +779,7 @@ export async function assembleRouteTable({
  * 实现，避免口径漂移（任务书 m4.11 §3.1「复用而非复制」红线）。query 特有的
  * dynamic_snapshot 写回与 DecisionRecord 留在 execute 内，不在共享面。
  */
-export function createRouteQueryTool({ ctx, getRegistry, livecheck, logger, decisionsBaseDir, getQuota, readConfigValue }) {
+export function createRouteQueryTool({ ctx, getRegistry, livecheck, logger, decisionsBaseDir, getQuota, readConfigValue, sotaGateState }) {
   return {
     name: TOOL_NAME,
     description:
@@ -846,6 +904,8 @@ export function createRouteQueryTool({ ctx, getRegistry, livecheck, logger, deci
                 review_alerts: { type: 'array', items: { type: 'string' } },
                 // dynamic（M4.5）：动态状态恒在（ok 也带 state:'ok' + 空 reasons，消费方分支简单）。
                 // tight=周窗口/金额型低余额沉底；hint=5h 偏高只提示；metrics 只记录读到的数字。
+                // M4.13：SOTA 月套餐门 closed 注入 tight + metrics.month_pct（判定值口径：月优先，
+                // 无月标签按最大窗口——数值与 sota_gate.used_pct 同源）。
                 dynamic: {
                   type: 'object',
                   additionalProperties: false,
@@ -859,10 +919,31 @@ export function createRouteQueryTool({ ctx, getRegistry, livecheck, logger, deci
                         week_pct: { type: 'number' },
                         h5_pct: { type: 'number' },
                         balance: { type: 'number' },
+                        month_pct: { type: 'number' },
                       },
                     },
                   },
                   required: ['state', 'reasons', 'metrics'],
+                },
+                // sota_gate（M4.13 可选键）：仅受门渠道出现（gated=true 恒发 gated/state/floor_pct；
+                // used_pct/remaining_pct/basis/reason/windows 按值条件发——可空字段「无值不发键」，
+                // 同 suggested_model 先例）。closed=月套餐剩余 ≤ floor（已注入 dynamic tight 沉底 +
+                // ⛔ 前缀；enforce_gate=true 时 assignee.provider 指向该渠道的派遣会被硬门拒绝）；
+                // unknown=无窗口读数放行不判死；ok=额度充足。
+                sota_gate: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    gated: { type: 'boolean' },
+                    state: { type: 'string', enum: ['ok', 'closed', 'unknown'] },
+                    floor_pct: { type: 'number' },
+                    used_pct: { type: 'number' },
+                    remaining_pct: { type: 'number' },
+                    basis: { type: 'string', enum: ['month', 'window_max'] },
+                    reason: { type: 'string' },
+                    windows: { type: 'string' },
+                  },
+                  required: ['gated', 'state', 'floor_pct'],
                 },
                 // model_capability（M3.1 可选键）：每模型能力档位（advisory 标注，不参与排序）。
                 // 渠道未登记/归一化后为空时该键不出现；行内四维只输出有值的维度。
@@ -1054,9 +1135,12 @@ export function createRouteQueryTool({ ctx, getRegistry, livecheck, logger, deci
       const need = needResult.need !== null && Object.keys(needResult.need).length > 0 ? needResult.need : null
 
       // M4.11：装配体上移 assembleRouteTable（与 mroute_dispatch_plan 共享同一份实现，避免口径漂移）。
+      // M4.13：sotaGateState = apply 侧共享 store（enforce_gate 硬门的同步数据源）；
+      // 无该参数（旧装配面/单测）→ assembleRouteTable 内部跳过写回，行为与 M4.12 前一致。
       const assembly = await assembleRouteTable({
         getRegistry, livecheck, logger, getQuota, readConfigValue,
         tierMin, excludeDegraded, capabilityKey, need,
+        sotaGateState,
       })
       const registry = assembly.registry
       const {

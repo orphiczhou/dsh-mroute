@@ -21,6 +21,7 @@ import { createRouteQueryTool } from './lib/tool-query.js'
 import { createSyncModelsTool } from './lib/tool-sync-models.js'
 import { createAliasSuggestTool } from './lib/tool-alias-suggest.js'
 import { createDispatchPlanTool, TOOL_NAME as DISPATCH_PLAN_TOOL_NAME } from './lib/tool-dispatch-plan.js'
+import { createSotaGateStore, makeSotaGuard } from './lib/quota-gate.js'
 import { createEvalRunTool, TOOL_NAME as EVAL_RUN_TOOL_NAME } from './lib/tool-eval-run.mjs'
 import { registerPromptSection } from './lib/prompt-section.js'
 import { createQuotaSource } from './lib/quota-source.js'
@@ -53,6 +54,10 @@ export function apply(ctx, config) {
   // webServer 缺席（resolveOrigin=null）→ 不建 cache，getQuota 恒 null → machine 永远缺席、
   // 查询全量回落 manual（M1 行为不变），插件照常激活（任务书 §4.7 幂等激活）。
   const quotaSource = createQuotaSource(ctx.webServer)
+  // ── M4.13 SOTA 月套餐额度门共享 store ──────────────────────────────
+  // 每次装配（model_route_query / mroute_dispatch_plan 的 assembleRouteTable）把当次 gate
+  // 判定写入；enforce_gate 硬门（guard 同步）只消费 store 内 FRESH_MS 之内的判定。
+  const sotaGateState = createSotaGateStore()
   let quotaTtlMs = (Number(readConfigValue('quota_cache_ttl_seconds')) || DEFAULT_QUOTA_TTL_SECONDS) * 1000
   const quotaCache = quotaSource.available
     ? createQuotaCache({ fetcher: quotaSource.fetch, ttlMs: quotaTtlMs })
@@ -91,7 +96,7 @@ export function apply(ctx, config) {
   if (typeof ctx.tools?.register === 'function') {
     try {
       const disposeTool = ctx.tools.register(
-        createRouteQueryTool({ ctx, getRegistry, livecheck, logger, getQuota, readConfigValue }),
+        createRouteQueryTool({ ctx, getRegistry, livecheck, logger, getQuota, readConfigValue, sotaGateState }),
       )
       ctx.effect(() => disposeTool, 'mroute: model_route_query tool')
       // M4 交付 B：注册表 models[] ↔ DSH llm 目录同步（默认 dry-run；apply 经 configEditor 写 profile patch）。
@@ -120,7 +125,7 @@ export function apply(ctx, config) {
   if (typeof ctx.tools?.register === 'function') {
     try {
       const disposeDispatch = ctx.tools.register(
-        createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, getQuota, readConfigValue }),
+        createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, getQuota, readConfigValue, sotaGateState }),
       )
       ctx.effect(() => disposeDispatch, `mroute: ${DISPATCH_PLAN_TOOL_NAME} tool`)
     } catch (error) {
@@ -138,6 +143,25 @@ export function apply(ctx, config) {
       ctx.effect(() => disposeEval, `mroute: ${EVAL_RUN_TOOL_NAME} tool`)
     } catch (error) {
       logger.error?.(`[mroute] ${EVAL_RUN_TOOL_NAME} 注册失败: ${errorMessage(error)}`)
+    }
+  }
+
+  // ── M4.13 SOTA 月套餐额度门（opt-in 硬门）─────────────────────────
+  // 红线（AGENTS.md §4 / 任务书 §3.5）：enforce_gate **缺省 false 时不注册任何 hook**——
+  // advisory-only 是常态；只有用户显式 opt-in（enforce_gate=true）才把 guard 接进宿主工具管线。
+  // 注册时点判定（apply 一次性）：false→true 需重载插件（set_bundle 关→开，同 M4.12 环境事实）；
+  // guard 内部每次调用再读 enforce_gate（true→false 热更即时失效——关闭立即放行，无需重载）。
+  // 拦截面仅 GUARDED_DISPATCH_TOOLS 三派遣工具的 assignee.provider；判定来源 = sotaGateState
+  // 共享 store（装配面写入）；store 空/过期/非 closed/门关 → 一律放行（宁可放行不误杀）。
+  if (readConfigValue('enforce_gate') === true && typeof ctx.tools?.guard === 'function') {
+    try {
+      const guardDispose = ctx.tools.guard(makeSotaGuard({ store: sotaGateState, readConfigValue, logger }))
+      if (typeof guardDispose === 'function') {
+        ctx.effect(() => guardDispose, 'mroute: sota quota gate guard (enforce_gate=true)')
+      }
+      logger.info?.('[mroute] SOTA 月套餐额度门 enforce_gate=true：硬门已安装（subagent/subagent_fork/tree_dispatch assignee.provider）')
+    } catch (error) {
+      logger.error?.(`[mroute] SOTA 额度门 guard 注册失败（保持 advisory-only）: ${errorMessage(error)}`)
     }
   }
 

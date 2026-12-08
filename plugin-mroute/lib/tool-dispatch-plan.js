@@ -116,6 +116,9 @@ function rowOf(route, index, need, registry, aliases, ratingTable, policy) {
     state: balanceStateOf(route),
     ...(fit !== null && min !== null ? { fit, min } : {}),
     ...(effort !== null ? { effort } : {}),
+    // M4.13：SOTA 月套餐额度门 closed 行标记（⛔ 前缀与脚注的渲染依据；closed 的完整 reason
+    // 原文在 dynamic 沉底 warnings 里——assembleRouteTable 已把 gate.reason 注入 dynamic.reasons）。
+    ...(route.sota_gate?.state === 'closed' ? { sota_closed: true } : {}),
     warnings,
   }
 }
@@ -156,16 +159,22 @@ export function renderDispatchPlan(value) {
         .filter((part) => part !== '').join('  ')
       const effortText = row.effort !== undefined ? `  effort=${row.effort}` : ''
       const tail = row.warnings.length > 0 ? `  ⚠ ${row.warnings.join('；')}` : ''
-      lines.push(`${row.rank}. ${row.provider} / ${row.model}  ${badge}${reading ? `  ${reading}` : ''}${effortText}${tail}`)
+      // M4.13：SOTA 月套餐额度门 closed → 行首 ⛔（额度停用信号强于 ⚠ 需注意）。
+      const sotaMark = row.sota_closed === true ? '⛔ ' : ''
+      lines.push(`${row.rank}. ${sotaMark}${row.provider} / ${row.model}  ${badge}${reading ? `  ${reading}` : ''}${effortText}${tail}`)
     }
   }
   lines.push('用法：按顺序把 provider/model 填进 subagent/tree_dispatch 的 assignee；被宿主策略门拒绝就换下一项；全被拒则省略 assignee 继承父路由。')
-  lines.push('标记：🌕=运行态正常　🌓=有窗口告警（沉底/提示见理由）　💰=金额型　⚠=需注意（无匹配/未核实/数据非机读）')
+  lines.push('标记：🌕=运行态正常　🌓=有窗口告警（沉底/提示见理由）　💰=金额型　⚠=需注意（无匹配/未核实/数据非机读）　⛔=SOTA 月套餐额度已停用（closed）')
   lines.push('思考等级：把行尾 effort 填进 subagent 顶层 reasoning_effort 或 tree_dispatch 的 assignee.effort；被 UNSUPPORTED_REASONING_EFFORT 拒绝时先用 list_subagent_models {provider,model} 查该模型可用档位。')
+  // M4.13：SOTA 月套餐额度门说明行（仅当本清单内出现 closed 行时渲染——零噪音纪律）。
+  if (value.channels.some((row) => row.sota_closed === true)) {
+    lines.push('SOTA 额度门：⛔ 行的月套餐额度已停用（closed，已沉底，不要派遣到该 provider）；enforce_gate=true 时派遣会被硬拦——按顺序用下一项。')
+  }
   return lines.join('\n')
 }
 
-export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, getQuota, readConfigValue }) {
+export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, getQuota, readConfigValue, sotaGateState }) {
   return {
     name: TOOL_NAME,
     description:
@@ -244,6 +253,7 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
                 fit: { type: 'integer' },
                 min: { type: 'integer' },
                 effort: { type: 'string', enum: ['high', 'max'] },
+                sota_closed: { type: 'boolean' },
                 warnings: { type: 'array', items: { type: 'string' } },
               },
               required: ['rank', 'provider', 'model', 'channel_type', 'tier', 'priority', 'display', 'state', 'warnings'],
@@ -277,7 +287,8 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
       }
 
       // 共享装配（M4.11 复用红线）：与 model_route_query 同一份 routes 构建/排序/余额/动态实现。
-      const assembly = await assembleRouteTable({ getRegistry, livecheck, logger, getQuota, readConfigValue, need })
+      // M4.13：sotaGateState = apply 侧共享 store（enforce_gate 硬门数据源；缺省 null 跳过写回）。
+      const assembly = await assembleRouteTable({ getRegistry, livecheck, logger, getQuota, readConfigValue, need, sotaGateState })
       const pool = channelType === undefined
         ? assembly.routes
         : assembly.routes.filter((route) => route.channel_type === channelType)
@@ -315,6 +326,24 @@ export function createDispatchPlanTool({ ctx, getRegistry, livecheck, logger, ge
       else if (freshnessSeconds > FRESH_SECONDS) notes.push(`quota 快照偏旧（距今 ${freshnessSeconds}s > ${FRESH_SECONDS}s），建议重查`)
       if (assembly.quotaDegraded) notes.push('quota 处于降级期：展示的是最近一次成功快照（stale）')
       if (need !== null) notes.push('need 匹配为 advisory：无匹配渠道仍在列（标 ⚠），最终选择权在会话与用户')
+      // M4.13：SOTA 月套餐额度门脚注（仅当本池存在受门渠道时出现——零噪音纪律；
+      // 无受门渠道/门关闭时 notes 与改动前 identical）。closed 渠道已沉底（dynamicTight），
+      // 沉出 limit 窗口也在此交代数量；enforce 状态由 enforce_gate 决定（缺省 false 仅 advisory）。
+      const sotaGatedRows = pool.filter((route) => route.sota_gate?.gated === true)
+      if (sotaGatedRows.length > 0) {
+        const closedCount = sotaGatedRows.filter((route) => route.sota_gate?.state === 'closed').length
+        const unknownCount = sotaGatedRows.filter((route) => route.sota_gate?.state === 'unknown').length
+        const rawSotaFloor = readConfigValue('sota_monthly_floor_pct')
+        const floorPct = typeof rawSotaFloor === 'number' && Number.isFinite(rawSotaFloor) && rawSotaFloor >= 1 && rawSotaFloor <= 100 ? rawSotaFloor : 30
+        const enforceGate = readConfigValue('enforce_gate') === true
+        notes.push(
+          `SOTA 月套餐额度门：月剩余 ≤${floorPct}% 时受门渠道停用（sota_monthly_floor_pct 可调）；`
+          + `本池受门 ${sotaGatedRows.length} 条，closed ${closedCount} 条${unknownCount > 0 ? `、读数缺失 ${unknownCount} 条（unknown 放行）` : ''}`
+          + (enforceGate
+            ? '（enforce_gate=true：subagent/tree_dispatch 的 assignee.provider 指向 closed 渠道会被硬拦）'
+            : '（enforce_gate=false：仅 advisory 沉底标注）'),
+        )
+      }
 
       return {
         queried_at: queriedAt,

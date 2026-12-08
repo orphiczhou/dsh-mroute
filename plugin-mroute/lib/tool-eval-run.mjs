@@ -19,6 +19,8 @@
  * 4. 不发任何出站 HTTP、不读密钥：所有模型流量经宿主 `ctx.llm.prepareCall/stream`（adapter 自带凭据）。
  * 5. effort 钉死：dry_run 阶段用 `ctx.llm.resolveModelInfo`（宿主本地能力查询）取各模型 efforts，
  *    取共同最高偏好档（优先 high）；取不到时不钉死，报告中显式标注（跨模型比较需谨慎）。
+ *    M4.12b：`effort` 入参（off|low|high|max）提供时**全量覆盖**钉死档（effort_mode='override'）；
+ *    目标模型不支持该档 → 报错且零调用；不传时与历史行为完全一致。
  * 6. 宿主工具 JSON schema 只用单一 type 字符串（禁 type 数组）；可空字段发单一 type、无值不发键。
  */
 import * as SUITE_LITE from './eval/suite-lite.mjs'
@@ -60,6 +62,9 @@ const MAX_MODELS_ARG = 10
 const CHANNEL_TYPE_VALUES = ['monthly', 'voucher', 'prepaid']
 const DIMENSION_STATUS_VALUES = ['graded', 'sentinel', 'invalid', 'null']
 const SUITE_KEYS = ['lite', 'formal']
+/** M4.12b：effort 覆盖参闭集（与宿主 reasoning 档位名同源；严格单一 type 字符串）。 */
+export const EFFORT_OVERRIDE_VALUES = ['off', 'low', 'high', 'max']
+const EFFORT_MODE_VALUES = ['override', 'common', 'per-model', 'none']
 const DIMENSIONS = SUITE_LITE.DIMENSIONS
 
 /**
@@ -147,7 +152,18 @@ function validateArgs(args) {
     if (maxTokens !== input.max_tokens) notes.push(`max_tokens 已收敛为 ${maxTokens}（允许 ${MAX_TOKENS_MIN}..${MAX_TOKENS_MAX}）`)
     notes.push(`max_tokens=${maxTokens} 覆盖全部可执行题（忽略题面分档）`)
   }
-  return { models, limit, suite, dryRun, allowMonthly, maxCalls, maxTokens, notes }
+  // `effort`：M4.12b 覆盖参。语义 = **提供了就覆盖全部参与模型的钉死档**（跨模型强制同档，供 A/B）。
+  // 单值闭集校验先于任何 IO；模型是否支持该档要等 resolveModelInfo（本地能力查询）后校验，
+  // 但同样发生在任何模型调用/写盘之前。
+  let effort = null
+  if (input.effort !== undefined && input.effort !== null) {
+    if (typeof input.effort !== 'string' || !EFFORT_OVERRIDE_VALUES.includes(input.effort)) {
+      throw new Error(`${TOOL_NAME}: effort 参数非法：必须是 ${EFFORT_OVERRIDE_VALUES.join('|')} 之一（收到 ${JSON.stringify(input.effort)}，大小写敏感）`)
+    }
+    effort = input.effort
+    notes.push(`effort=${effort} 覆盖全部参与模型的钉死档`)
+  }
+  return { models, limit, suite, dryRun, allowMonthly, maxCalls, maxTokens, effort, notes }
 }
 
 /** 当前动态层（只读配置快照，供排序复现 M4.5 的 tight 沉底；不触发任何 quota 请求）。 */
@@ -237,8 +253,14 @@ function buildCandidates({ registry, liveById, dynamicById, models, limit, allow
   return { targets: limited, excluded, notes }
 }
 
-/** 逐模型读宿主目录里的 reasoning 档位（本地能力查询，失败不阻断，只标注）。 */
-async function resolveEfforts(llm, targets) {
+/**
+ * 逐模型读宿主目录里的 reasoning 档位（本地能力查询，失败不阻断，只标注）。
+ * M4.12b：`override` 非空时**全量覆盖**钉死档；任一目标模型不支持该档 → 抛错（零模型调用）。
+ * @param {object} llm
+ * @param {Array<object>} targets
+ * @param {string|null} override
+ */
+async function resolveEfforts(llm, targets, override) {
   const entries = []
   const problems = []
   for (const target of targets) {
@@ -252,6 +274,21 @@ async function resolveEfforts(llm, targets) {
       problems.push(`${target.canonical}: 档位目录读取失败（${errorMessage(error)}），本轮不钉死 effort`)
     }
     entries.push({ key: `${target.provider}/${target.model}`, efforts })
+  }
+  if (typeof override === 'string' && override !== '') {
+    for (const [index, target] of targets.entries()) {
+      const available = entries[index].efforts
+      if (!available.includes(override)) {
+        throw new Error(`${TOOL_NAME}: effort 参数非法：模型 ${target.canonical}（${target.provider}/${target.model}）不支持 effort=${override}，可用档位 [${available.join(', ') || '无'}]`)
+      }
+    }
+    const effortByKey = {}
+    for (const entry of entries) effortByKey[entry.key] = override
+    for (const target of targets) target.effort = override
+    return {
+      pinned: { effortByKey, mode: 'override', note: `覆盖档 ${override}（effort 入参显式指定，全部参与模型强制同档）` },
+      problems,
+    }
   }
   const chosen = choosePinnedEfforts(entries)
   for (const target of targets) target.effort = chosen.effortByKey[`${target.provider}/${target.model}`] ?? ''
@@ -464,6 +501,7 @@ export function createEvalRunTool({ ctx, getRegistry, livecheck, logger, readCon
       + '<DSH_HOME>/mroute/eval-history/<run_id>.jsonl 与配置 model_eval/eval_status。'
       + '成本闸：单题 maxTokens 按维分档（coding/orchestration 8192、tools/long_context 2048、哨兵 1024），'
       + 'max_tokens 入参提供则覆盖全部可执行题（clamp 1..200000）；max_calls 默认 18 硬顶 80、'
+      + 'effort 入参（off|low|high|max）提供时覆盖全部参与模型的钉死档（不支持即报错、零调用）；'
       + `默认只测 prepaid 渠道、日预算 ${DAILY_CALL_BUDGET} 次（2026-11-21 M5.2 当日曾一次性放宽，2026-11-22 起回落）。`
       + '结果只作 advisory 建议值（suggest），不修改渠道排序字段。',
     parameters: {
@@ -500,6 +538,11 @@ export function createEvalRunTool({ ctx, getRegistry, livecheck, logger, readCon
           type: 'integer',
           description: `覆盖全部可执行题的单题输出上限 ${MAX_TOKENS_MIN}..${MAX_TOKENS_MAX}（缺省用题面分档）；超出按边界收敛。`,
         },
+        effort: {
+          type: 'string',
+          enum: [...EFFORT_OVERRIDE_VALUES],
+          description: '可选：覆盖全部参与模型的思考等级（off|low|high|max）。提供时强制同档（A/B 用）；目标模型不支持该档会直接报错且零调用。不传沿用共同最高偏好档（历史行为）。',
+        },
       },
     },
     output: {
@@ -519,7 +562,8 @@ export function createEvalRunTool({ ctx, getRegistry, livecheck, logger, readCon
           calls_executed: { type: 'integer' },
           skipped_count: { type: 'integer' },
           daily_calls_before: { type: 'integer' },
-          effort_mode: { type: 'string', enum: ['common', 'per-model', 'none'] },
+          effort_mode: { type: 'string', enum: EFFORT_MODE_VALUES },
+          effort_override: { type: 'string' },
           effort_note: { type: 'string' },
           sentinel: {
             type: 'object',
@@ -549,6 +593,7 @@ export function createEvalRunTool({ ctx, getRegistry, livecheck, logger, readCon
         required: [
           'text', 'run_id', 'suite_version', 'dry_run', 'allow_monthly', 'instrument_healthy',
           'max_calls', 'calls_planned', 'calls_executed', 'skipped_count',
+          'effort_mode', 'effort_override',
           'sentinel', 'targets', 'config_write', 'notes',
         ],
       },
@@ -585,7 +630,7 @@ export function createEvalRunTool({ ctx, getRegistry, livecheck, logger, readCon
       }
 
       // ── 3) effort 钉死（宿主目录能力查询；失败不阻断）────────────────────
-      const effortResult = await resolveEfforts(ctx?.llm, targets)
+      const effortResult = await resolveEfforts(ctx?.llm, targets, parsed.effort)
       for (const problem of effortResult.problems) notes.push(problem)
 
       const plannedCalls = targets.length * effectiveTasks.length
@@ -601,6 +646,7 @@ export function createEvalRunTool({ ctx, getRegistry, livecheck, logger, readCon
         ...(parsed.maxTokens === null ? {} : { max_tokens: parsed.maxTokens }),
         calls_planned: plannedCalls,
         effort_mode: effortResult.pinned.mode,
+        effort_override: parsed.effort ?? '',
         effort_note: effortResult.pinned.note,
         sentinel: { ok: sentinel.ok, issues: sentinel.issues },
         targets: targets.map((target) => ({ ...target })),
@@ -711,6 +757,7 @@ export function createEvalRunTool({ ctx, getRegistry, livecheck, logger, readCon
           instrument_healthy: sentinel.ok,
           allow_monthly: parsed.allowMonthly,
           effort: effortResult.pinned,
+          effort_override: parsed.effort ?? '',
           targets,
           skipped: run.skipped,
           calls_executed: run.calls.length,

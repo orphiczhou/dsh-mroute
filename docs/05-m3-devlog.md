@@ -1213,3 +1213,96 @@ run_id 与落盘（`C:\Users\sir_c\.dsh\mroute\eval-history\`）：
 - 真机 by_tier 无 overseas_sota 渠道 → max 路径仅自测覆盖（向 channels[] 写测试渠道违反红线，不做）。
 - 版本号 0.12.0-effort.1 与 brief 目标号 0.8.3-m4.12 不一致（基线已演进，按现实递增，报告注明）。
 - SECTION_TEXT（全局派遣提示句）改动自下次新会话生效（本会话启动早于重载）；selfcheck 无提示句断言，属文档性变更。
+## 26. M4.12b：评测思考等级覆盖参 + high/max A/B（2026-12-08）
+
+> 任务书 `docs/briefs/m4.12b-effort-ab.md` · 报告 `docs/14-effort-ab.md` · 版本 `0.12.1-m4.12.1`
+
+### 26.1 代码改动
+
+- `model_eval_run` 新增可选入参 `effort`（闭集 off|low|high|max）。校验位置在 `validateArgs`，先于任何 IO：非法值直接抛 `model_eval_run: effort 参数非法：必须是 off|low|high|max 之一…`；目标模型 `efforts` 不含该档 → 抛 `…不支持 effort=<v>，可用档位 […]|无`，零模型调用、零写盘。
+- `resolveEfforts` 新增 override 分支：全部 target 强制同档，返回 `{mode:'override', note:'覆盖档 <v>（effort 入参显式指定，全部参与模型强制同档）'}`；不传 effort 时仍走原 `choosePinnedEfforts` 共同最高偏好档路径（逐字节不变）。
+- 输出 schema 增 `effort_override`（单 type string）并把 `effort_mode` enum 扩为 override|common|per-model|none；summary JSON 同步记录 `effort_override` 与 `effort{effortByKey,mode,note}`。tools 参数 schema 用单 type + enum（宿主禁 type 数组）。
+- `selfcheck/eval-run.test.mjs` 新增 4 组（§17 覆盖生效：targets/真实 llm.calls/JSONL applied_effort 均 max；§18 不支持档位报错+零调用+零写盘；§19 不传 effort 与基线 mode/note/effortByKey 全等、预检文本除 run_id 外 identical；§20 输出元数据与 schema 闭集）。**selfcheck 174→178/178**，`npm run check` exit 0。
+- `package.json` 版本 0.12.0-effort.1 → 0.12.1-m4.12.1（node 重写，无 BOM，避免 set_bundle 的 BOM 解析报错）。
+
+### 26.2 热重载
+
+- `plugin_manager set_bundle @local/dsh-plugin-mroute` 先 enabled:false 再 true，两次均返回 `application:"restart-required"`（restartReason `unmanaged-plugin`）。按 M4.7/M4.12 同源环境事实，fiber 实际换新——**决定性判据：dry_run 输出出现「effort=覆盖档 max」且模型行带 `effort=max`**，随后 A2/A4 的 JSONL `applied_effort=max`、`effort_mismatch=false` 全量吻合。
+
+### 26.3 四组真跑（formal/2，216 次）
+
+| 组 | 模型 | effort | run_id | composite / lb | 截断 | total tokens | avg TTFT |
+|---|---|---|---|---|---|---|---|
+| A1 | deepseek-flash | high | `eval-20261208-134203-273b` | 1.0000 / .9312 | 0 | 29,870 | 237ms |
+| A2 | deepseek-flash | max | `eval-20261208-134329-ef36` | 1.0000 / .9312 | 0 | 31,808 | 234ms |
+| A3 | deepseek-v4-pro | high | `eval-20261208-134452-4bac` | 1.0000 / .9312 | 0 | 42,226 | 238ms |
+| A4 | deepseek-v4-pro | max | `eval-20261208-134952-5bc3` | 1.0000 / .9312 | 0 | 46,745 | 362ms |
+
+- 四组均 samples=52、四维各 13/13、stop=41 tool-calls=13、`instrument_healthy=true`；max 相对 high：flash output token +23.6% / total +6.5%，v4-pro output +21.7% / total +10.7% 且 **avg TTFT +52%（238→362ms，p90 328→548ms）**。
+- **预算披露**：dry_run 逐组显示今日已调用 0/54/108/162、日预算 300，四组合计 216 次（当日 216/300）；未放宽 `DAILY_CALL_BUDGET`、未改 suite-formal。
+- **一致性与回归**：A1/A3 数字与 `docs/13` 的 formal/2 基线（52/52、lb .9312、0 截断）逐项相同；不传 effort 的逐字节回归由 selfcheck §19 断言覆盖（本轮不额外真跑基线，预算固定）。
+
+### 26.4 结论
+
+- max 在 formal/2 上**无正确率收益**（52/52 打平、逐题 pass/finish 完全一致），代价是 output token +22%~+24% 与 v4-pro TTFT +52%。
+- **建议 `dispatch_effort_policy` 默认维持 `uniform_high`**；by_tier 的 max 上界与按 coding 维开 max 均无实测收益支撑，本轮不改。advisory-only 不变（未接 tools.guard、未写 channels/tier/priority/model_ratings）。
+
+### 26.5 零漂移与红线复核
+
+- `git diff --stat -- plugin-mroute/lib/ranking.js lib/tool-query.js lib/tool-dispatch-plan.js lib/registry.js lib/capability-need.js`：**空**。
+- plugin-mroute 工作树改动仅 `lib/tool-eval-run.mjs`、`package.json`、`selfcheck/eval-run.test.mjs`（+新增 `docs/14`）；未写 profile 配置、未提交 git。
+- 证据：`C:\Users\sir_c\.dsh\mroute\eval-history\eval-20261208-*.jsonl`（四份各 54 行，含 usage/ttft/applied_effort）。
+
+## 27. M4.13 额度门 + opencode 渠道接入 + 会话模型白名单快照坑（2026-12-08）
+
+### 27.1 M4.13 SOTA 月套餐额度门（0.13.0-m4.13）
+
+- 需求（用户 2026-12-08）：「opencode-gosota 可以用，但要加套餐额度限制：月额度剩余 30% 以下就不能用」。
+- 实现：新 `plugin-mroute/lib/quota-gate.js`（`sotaGateOf({ channel, balance, thresholds })`，纯函数）+ `index.js` 注入单例 + `tool-dispatch-plan.js` / `tool-query.js` 消费；`lib/config-schema.js` 增顶层 volatile `sota_gate`（`enabled` / `min_monthly_remaining_pct` 默认 30 / `channels[]`）。
+- 语义：只对**月窗口**（`mode==='window'` 且存在 `本月` 标签）判定；`剩余 = 100 - 已用`，`剩余 ≤ 下限` 即 `state='closed'`；`state='closed'` 的行在两张表里沉底（排在 dynamicTight 之后、channel_type 之前）并在文本/JSON 里带 `⛔`。
+- advisory-only：`enforce_gate` 仍默认 false；只有显式开启才在 `mroute_dispatch_plan` 里硬拒（`E_SOTA_GATE`），不开则只是排序沉底 + 标注。
+- 真机证据（07:44Z）：`mroute_dispatch_plan` 第 6/7 行 `opencodegosota` / `opencode-go` 均 `⛔ 月套餐额度已用 100%（剩余 0% ≤ 下限 30%） · windows: 5h 0% · 本周 24% · 本月 100%`，其余 5 行照常。
+- 自检：`check` exit 0、`selfcheck 199/199`（含 lead 修的 `need.test.mjs` §8 `sota_gate` 键断言）。**补记说明**：本节由 lead 在收口时补写（交付子会话 m413-dev 在写完代码与自检后中断，未留 devlog/AGENTS 条目）。
+
+### 27.2 opencode 新订阅渠道接入（`providers.opencode` + mroute 渠道 `opencode`）
+
+- 用户配置了新的 `OPENCODE_API_KEY`（订阅型，额度独立于 `OPENCODE_GO_API_KEY`）。实测：`GET https://opencode.ai/zen/go/v1/usage` → 5h 0% / 本周 0% / 本月 0%（重置 2027-01-08）；模型目录 36 个。
+- 接入落点（`C:\Users\sir_c\.dsh\profiles\desktop\cordis.patch.yml`，备份 `.bak-before-opencode-provider-20261208T145809`）：
+  - `providers.opencode`：`api: openai-completions`、`baseURL: https://opencode.ai/zen/go/v1`、**`headers.x-opencode-session`（必需，见 27.4）**、`apiKeyEnv: OPENCODE_API_KEY`；models 5 个（qwen3.8-flash 1e6/131072、deepseek-v4.1-flash 1e6/384000+efforts、glm-5.3-flash 1e6/131072+efforts、mimo-v2.6-flash 1048576/131072、longcat-2.5 1e6/262144），全部 `input: [text, image]`。
+  - mroute 渠道 `opencode`：`monthly / domestic_sota / priority 78`、`fallbacks: [opencode-go]`、`quota_platform: opencode-go`、`quota_account_verified: true`、`reviewed_at: 2026-12-08`。
+  - `subagent-model-selection-settings.allowedModels` 增 5 条 `opencode/*`。
+  - 顺手修目录漂移：`opencode-go` 的 `longcat-2.0`/`longcat-2.5-preview-free` 已下架 → provider 与渠道统一改 `longcat-2.5`。
+- 配置校验：pyyaml（`js` 构造器）解析 25 个顶层条目无错；pi-ai 侧 `Config({providers})` 单独验证 `SCHEMA_OK`（`headers` 是合法字段，位于 provider schema）。
+
+### 27.3 坑一：子会话模型白名单是「会话创建时的快照」，不是实时配置
+
+- 现象：provider 与 `allowedModels` 都配好、重启后 `llm.listProviders()` 已含 `opencode`（`model_route_sync_models` 报 `opencode(opencode): 一致`），但本会话派 `opencode/*` 仍报
+  `Error: child LLM route "opencode/qwen3.8-flash" is not allowed for this Session`；对照 `zai-coding-cn/glm-5.3` 可正常派发。
+- 根因（`node_modules/@deepseek-ai/dsh-tool-subagent/lib/model-selection-settings.js`）：
+  ```js
+  ctx.on("agent/created", async ({ agent }) => {
+    if (policy(target) !== undefined) return                       // 已有策略不再改
+    const parentId = target.header.origin === "subagent" ? target.header.parentSession : undefined
+    if (parentId !== undefined) allowedModels = policy(parent)      // 子会话继承父会话那份
+    else if (target.firstLiveSeq === 0 && ...) allowedModels = current.enabled ? current.allowedModels : undefined
+    if (allowedModels !== undefined) target.append("subagent/model-selection-policy", { allowedModels })
+  })
+  ```
+  即：**顶层会话在创建那一刻**把 `allowedModels` 快照写进会话事件，之后永不更新（`if (policy !== null ...) return`）；**子会话继承父会话那份**，不读配置。⇒ 老会话里永远看不到后来新增的 provider。
+- 反证：让子会话再派孙子会话（新 agent，但父级是同一条链）用 `opencode/qwen3.8-flash` → 同样被拒（继承旧快照）。
+- 处置/结论：新开**顶层会话**即带新名单（`agent-default-model` 现为 `opencode/deepseek-v4.1-flash`，新会话直接跑在新 provider 上）；老会话只能继续用原有 6 个 provider。**这条应写进日常环境事实**：改 `allowedModels` 后不要指望当前会话生效。
+
+### 27.4 坑二：opencode 组织区域策略（非 Global 时部分模型 400）
+
+- 用户新会话首条消息即失败：`400 {"type":"invalid_request_error","message":"This OpenCode Go model is hosted outside Europe and the United States. Select Global at https://opencode.ai/console/org_…/settings/privacy#regions to use it."}`
+- 定位：这是**账号侧组织策略**，与 DSH/插件配置无关。直连实测（`OPENCODE_API_KEY`）：
+  - `deepseek-v4.1-flash` → 400（同上文案）；`longcat-2.5` → 400
+  - `qwen3.8-flash` / `glm-5.3-flash` / `mimo-v2.6-flash` → 200
+  - 结论：托管在 EU/US 之外的模型被禁，托管在 EU/US 的可用。
+- 附带确认：`x-opencode-session` 头**必需**（任意非空值；不带则 400 空体）。
+- 处置：用户在控制台把组织区域改为 **Global** 后复测——`deepseek-v4.1-flash`、`longcat-2.5` 均 **200**（非流式 + 流式 SSE 正常，带 delta）；`deepseek-v4.1-flash` 流式 200 说明 DSH 走流式也没问题。
+
+### 27.5 零耦合与收口
+
+- 本次改动只碰：`plugin-mroute/{index.js,lib/config-schema.js,lib/tool-dispatch-plan.js,lib/tool-query.js,lib/tool-eval-run.mjs,lib/quota-gate.js(新),selfcheck/*,package.json}`、`docs/05-m3-devlog.md`、`AGENTS.md`、profile 配置（不入库）。
+- `lib/ranking.js`、`lib/registry.js`、`lib/capability-need.js` 零 diff；未写 `model_ratings` / `channels[].tier` / `channels[].priority`；advisory-only 红线未破（`enforce_gate` 仍默认 false）。
