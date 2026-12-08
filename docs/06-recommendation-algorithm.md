@@ -340,7 +340,33 @@ return clamp01((100 - used) / 100)
 
 **排序键现状（M4.5 后，替代 §4.1 的五键）**：`livecheck unknown → dynamicTight → channel_type → tier → priority 降序 → id 字典序`。动态项**只沉底不提权**：额度将尽的渠道不会越过财务优先级向上顶，符合 Q5 的「能影响排序但保持可复盘」。
 
-**仍未实施（挂 backlog）**：M4-3 `suggested_model`（按查询 capability 标注推荐模型）、M4-2 面板「采用目录」按钮（现由 `model_route_sync_models` 承担，需人在场触发）、§5.3 M5 自动评测（用户第 3 条需求明确放后）。
+### 5.5 已落地清单（M4.7 → M4.16 追加，2026-12-08 收口）
+
+> 本节是 §5.4 的续接。§5.4 只到 M4.6；M4.7 之后新增的能力按里程碑补齐，证据一律指向 `docs/05-m3-devlog.md` 的节号（逐字实测记录）与源码行号。
+
+| 能力 | 里程碑 | 证据 | 验收 |
+|---|---|---|---|
+| 派发预检工具 `mroute_dispatch_plan`（共享装配 `assembleRouteTable`，与 `model_route_query` 同一份 routes） | M4.11 | `lib/tool-dispatch-plan.js`；`lib/tool-query.js:514-710`；devlog §19 | `selfcheck 136/136`；真机无参 5 行 + `need` 过滤行内换 `suggested_model` |
+| 派遣思考等级提示（`dispatch_effort_policy`：`uniform_high` 缺省 / `by_tier` / `off`，行尾 `effort=`） | M4.12 | `lib/effort-policy.js`；`lib/tool-dispatch-plan.js`；`client.js` 第 9 条 save op；devlog §25 | `selfcheck 174/174`；三策略真机原文存 `tmp/m412/live-*.txt`；`model_route_query` 归一化比对 byte-identical |
+| high vs max 的 A/B 结论：**无正确率收益，成本 +22~24%**，故缺省维持 `uniform_high` | M4.12b | `docs/14-effort-ab.md`；devlog §26 | 四组 run 全 52/52、composite 1.00、lb .9312；output token +22~24%，v4-pro avg TTFT +52% |
+| SOTA 月套餐额度门（`quota_remaining_percent` ≤ `quota_gate_min_remaining_percent`，缺省 30 → `sota_gate.state='closed'`；`enforce_gate` opt-in 默认 false 零副作用） | M4.13 | `lib/quota-gate.js`；`lib/ranking.js`（gate 沉底）；devlog §27 | `selfcheck 199/199`；真机 `opencodegosota`/`opencode-go` 本月 100% 沉底 #6/#7 |
+| 模型优先视图（`view=models`）：按统一模型名归并，含单渠道模型，渠道项带 `state`/`fit`/`min` | M4.14 | `lib/tool-dispatch-plan.js`（`buildModelsView`）；devlog §28/§28.5 | `selfcheck 204/204`；真机 `deepseek-flash` 四渠道归并、单渠道组全列出 |
+| 5h 窗口用尽改为**沉底**（`window_5h_tight_pct` 缺省 100，可「锁定 100%」），95% 档仍是只提示 | M4.15 | `lib/dynamic-state.js`；`lib/config-schema.js`；devlog §29 | `selfcheck 206/206`；真机 zai-coding-cn 5h 100% → #5 |
+| **统一「不可派遣」标记**：额度门 `gate` 与动态沉底 `tight` 同码 `⛔`，`dispatchable`/`unavailable_reason` 贯穿渠道行、模型项与文本；`⚠` 只剩「可派遣但有告警」 | M4.16 | `lib/tool-dispatch-plan.js`（`rowOf`/`buildModelsView`/文本/脚注）；devlog §30 | `selfcheck 208/208`（+2）；真机 `view=models` 与 `view=tree` 同源同码 |
+| 建议树 `view="tree"`：可派遣/不可派遣模型两段 + 渠道序列 + 起步建议（数据源＝模型视图同一份，不重算排序） | M4.16 | `lib/tool-dispatch-plan.js`（`renderTreeBody`）；devlog §30 | `selfcheck 208/208`；真机 7 可派遣 / 6 不可派遣 + 建议行 |
+| 自动评测：`lite/1`（6 题）与 `formal/2`（55 题 / 54 次每模型）、`effort` 与 `max_tokens` 覆盖参、Wilson 取档 `suggest` | M5.0 → M5.2 | `lib/tool-eval-run.mjs`；`lib/eval/{suite-lite,suite-formal,runner,score,store}.mjs`；devlog §22/§24 | `selfcheck 165/165`（评测部分）；七模型 formal/2 52/52 证据见 `docs/13` |
+
+**标记语义（M4.16 起，替代 M4.13 的「`⛔` 只表示额度门」）**
+
+| 标记 | 含义 | 结构化 |
+|---|---|---|
+| `⛔` | **当前不可派遣**：额度门关闭（`gate`）**或**动态沉底（`tight`：周 ≥98% / 5h ≥100% / 余额 <¥10） | `dispatchable: false` + `unavailable_reason: "gate" \| "tight"` |
+| `⚠` | 可派遣但有告警（disabled / 5h 提示档 / 目录漂移 / 未核实…） | `warnings[]` 非空且 `dispatchable !== false` |
+| 无 | 正常 | — |
+
+**排序键现状（M4.16 后未变，仍为 §4.1 的六键）**：`livecheck unknown → dynamicTight（含 gate 沉底）→ channel_type → tier → priority 降序 → id 字典序`。统一 `⛔` 只改**标记与结构化字段**，不动排序键顺序。
+
+**仍未实施（挂 backlog）**：M4-2 面板「采用目录」按钮（现由 `model_route_sync_models` 承担，需人在场触发）；§5.3 的 M5 评测已落地（见 §5.5），但**实测档是否回写 `model_ratings`、tier `suggest` 是否采纳仍待用户拍板**；面板动态 chip 仍用「⚠ 沉底」文案，未与工具面的 `⛔` 同码（M4.16 已知取舍）。
 
 ---
 
