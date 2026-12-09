@@ -109,6 +109,7 @@
 | **LAN 多机** | 四实例 dsh-a..d + `dsh-interconnect@0.17.0`（systemd 用户服务 / 计划任务 + watchdog） | 存档 §11 |
 | **KB 统一知识库** | goal-55d6c548 已结项 | 存档 §12 |
 | **orch-keeper** | 会话编排固化 + 工具层硬门（`plugin-orch-keeper/`） | 存档 §13 |
+| **personal-core** | 参谋长 + orb 融合（单球/会话树/项目册/派发/记忆；`0.6.2-p2.6`，会话页搜索/折叠/两行元信息与分组「+」新建会话见 `plugin-personal-core/docs/12-p2.4-session-pane.md`） | 新增，正文 §12 待建 |
 
 ## 9. 工作区文档索引
 

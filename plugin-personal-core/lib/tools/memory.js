@@ -2,6 +2,7 @@
  * assistant_remember / assistant_recall 工具：会话记忆读写。
  */
 import { line, errorMessage } from '../format.js'
+import { readConfigValue } from '../config-value.js'
 
 const KINDS = 'fact|preference|decision|stance'
 
@@ -120,8 +121,9 @@ export function createRecallTool({ config, projects, memory }) {
         }
         projectId = project.id
       }
-      const defaultLimit = typeof config?.max_recall === 'number' && Number.isFinite(config.max_recall)
-        ? Math.min(20, Math.max(1, Math.floor(config.max_recall))) : 8
+      const configuredLimit = readConfigValue(config?.max_recall)
+      const defaultLimit = typeof configuredLimit === 'number' && Number.isFinite(configuredLimit)
+        ? Math.min(20, Math.max(1, Math.floor(configuredLimit))) : 8
       let limit = defaultLimit
       if (args?.limit !== undefined) {
         limit = Math.trunc(args.limit)

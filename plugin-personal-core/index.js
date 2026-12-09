@@ -1,10 +1,11 @@
 /**
- * personal-core — P0（冷静参谋长）宿主半唯一入口。
+ * personal-core — P2.1 去 UI 化后的纯 host 内核（供 orb 融合版复用）。
  *
  * 四导出：name / inject / Config / apply。
- * inject：tools（8 个 assistant_* 工具）、systemPrompt（3 section + 3 variable）、
+ * inject：tools（7 个 assistant_* 工具）、systemPrompt（3 section + 3 variable）、
  * workspaceRegistry（assistant 工作区登记）、subagents（assistant_run / continue）、
- * sessions / workspaceController / sessionController（P1.1 聊天浮窗的会话与工作区）。
+ * agents（assistant_continue 跨树恢复用）。
+ * 浮窗/聊天/assistant_ui 已删除（P2.1）：Electron 壳与聊天会话由 orb 融合版承载。
  * 可选服务缺席时对应工具执行期报中文错误，插件照常激活（可选服务纪律）。
  *
  * 红线自查：无 llm/stream、无 agent/request、无 systemPrompt/assemble 监听、无 tools.guard；
@@ -15,6 +16,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Config } from './lib/config-schema.js'
+import { readConfigValue } from './lib/config-value.js'
 import { dshHome, ensureDirs } from './lib/paths.js'
 import { ensurePersonaFiles, buildIdentityBlock, buildFocusBlock, buildMemoryBlock } from './lib/persona.js'
 import { ProjectStore } from './lib/projects.js'
@@ -24,9 +26,7 @@ import { createGoalTool } from './lib/tools/goal.js'
 import { createRunTool, createContinueTool } from './lib/tools/run.js'
 import { createRememberTool, createRecallTool } from './lib/tools/memory.js'
 import { createBriefTool } from './lib/tools/brief.js'
-import { createUiTool } from './lib/tools/ui.js'
-import { createUi } from './lib/ui/index.js'
-import { createChatSession } from './lib/chat/session.js'
+import { createFsGuard } from './lib/fs-guard.js'
 import { errorMessage } from './lib/format.js'
 
 export const name = 'personal-core'
@@ -36,9 +36,6 @@ export const inject = [
   'workspaceRegistry',
   'subagents',
   'agents',
-  'sessions',
-  'workspaceController',
-  'sessionController',
 ]
 export { Config }
 
@@ -73,17 +70,22 @@ export function apply(ctx, config) {
     memory = null
   }
 
+  const autoCreateAssistantWorkspace = readConfigValue(config?.auto_create_assistant_workspace) === true
+  const assistantWorkspace = readConfigValue(config?.assistant_workspace)
+  const assistantWorkspacePath = typeof assistantWorkspace === 'string' && assistantWorkspace.trim() !== ''
+    ? assistantWorkspace.trim() : 'D:\\DSH助理'
+
   // assistant workspace 异步启动：mkdir + workspaceRegistry.create；失败只 warn，不阻塞 apply。
-  if (config?.auto_create_assistant_workspace === true) {
+  if (autoCreateAssistantWorkspace) {
     void (async () => {
       try {
-        fs.mkdirSync(config.assistant_workspace, { recursive: true })
+        fs.mkdirSync(assistantWorkspacePath, { recursive: true })
       } catch (error) {
-        logger.warn?.(`[personal-core] 无法创建助理工作区目录 ${config.assistant_workspace}: ${errorMessage(error)}`)
+        logger.warn?.(`[personal-core] 无法创建助理工作区目录 ${assistantWorkspacePath}: ${errorMessage(error)}`)
         return
       }
       try {
-        await ctx.workspaceRegistry?.create?.(config.assistant_workspace, '参谋长工作区')
+        await ctx.workspaceRegistry?.create?.(assistantWorkspacePath, '参谋长工作区')
       } catch (error) {
         logger.warn?.(`[personal-core] workspaceRegistry.create 失败（目录已建，项目册不受影响）: ${errorMessage(error)}`)
       }
@@ -93,10 +95,9 @@ export function apply(ctx, config) {
   // 有效 cwd 的同步来源：workingDirectory 投影（subagent 的 header.cwd 是父会话目录）。
   const workingDirectory = typeof ctx.get === 'function' ? ctx.get('workingDirectory') : undefined
 
-  // 参谋长独立浮窗：聊天后端（持久会话 + 事件流）+ webServer 路由 + 复用 orb 缓存的 Electron；失败只 warn。
-  const chat = createChatSession(ctx, { config, homeDir })
-  if (typeof ctx.effect === 'function') ctx.effect(() => () => chat.dispose(), 'personal-core: chat')
-  const ui = createUi(ctx, { ctx, config, projects, memory, homeDir, workingDirectory, chat })
+  // 工具/guard 只在指挥官（chief preset）会话里生效；其他会话看不到 assistant_*，
+  // 也不会被 fs guard 误伤。全局挂载 personal-core 是为了设置命名空间。
+  const isChiefAgent = (agent) => agent?.session?.header?.agentPreset === 'chief'
 
   // ── systemPrompt：3 section + 3 variable ─────────────────────────
   // 变量 provider 必须**同步**返回（宿主 assemble 无 await）；非参谋长会话返回 ''，
@@ -149,7 +150,7 @@ export function apply(ctx, config) {
   }
 
   // ── 7 个工具：独立平级 try 注册 ─────────────────────────────────
-  const deps = { ctx, config, projects, memory, homeDir, ui, chat }
+  const deps = { ctx, config, projects, memory, homeDir }
   // 各工具依赖的 store（按名字声明；缺哪个就执行期报中文错误，不连坐其它工具）。
   const needsProjects = ['assistant_project', 'assistant_goal', 'assistant_run', 'assistant_continue', 'assistant_remember', 'assistant_recall', 'assistant_brief']
   const needsMemory = ['assistant_remember', 'assistant_recall', 'assistant_brief']
@@ -161,7 +162,6 @@ export function apply(ctx, config) {
     ['assistant_remember', createRememberTool],
     ['assistant_recall', createRecallTool],
     ['assistant_brief', createBriefTool],
-    ['assistant_ui', createUiTool],
   ]
   if (typeof ctx.tools?.register === 'function') {
     for (const [toolName, factory] of toolFactories) {
@@ -177,7 +177,9 @@ export function apply(ctx, config) {
             return tool.execute(args, exec)
           },
         }
-        const dispose = ctx.tools.register(definition)
+        const dispose = ctx.tools.register(definition, {
+          when: ({ agent }) => isChiefAgent(agent),
+        })
         ctx.effect(() => dispose, `personal-core: ${toolName} tool`)
       } catch (error) {
         logger.error?.(`[personal-core] ${toolName} 注册失败: ${errorMessage(error)}`)
@@ -185,6 +187,21 @@ export function apply(ctx, config) {
     }
   } else {
     logger.warn?.('[personal-core] ctx.tools.register 不可用，assistant_* 工具未注册')
+  }
+
+  // ── P2.4 fs 写类 guard：只允许指挥官工作区/记忆目录 ──────────────
+  if (readConfigValue(config?.fs_guard_writes) !== false && typeof ctx.tools?.guard === 'function') {
+    try {
+      const dispose = ctx.tools.guard(createFsGuard({
+        assistantWorkspace: assistantWorkspacePath,
+        homeDir,
+        isChief: isChiefAgent,
+      }))
+      ctx.effect(() => dispose, 'personal-core: fs write guard')
+      logger.info?.('[personal-core] fs write guard active')
+    } catch (error) {
+      logger.warn?.(`[personal-core] fs write guard 注册失败（继续加载）: ${errorMessage(error)}`)
+    }
   }
 
   logger.info?.('personal-core loaded')

@@ -7,6 +7,7 @@
  * 两者都缺失就返回 false（变量返回 ''，section 自然消失）。
  */
 import { canonical } from './paths.js'
+import { readConfigValue } from './config-value.js'
 
 /**
  * 从 AssembleContext 取 Agent：
@@ -47,7 +48,7 @@ export function agentSessionId(agent) {
  * 无 Agent / 无 cwd → false。
  */
 export function isAssistantSession(context, config, workingDirectory) {
-  const scope = config?.identity_scope
+  const scope = readConfigValue(config?.identity_scope)
   if (scope === 'all') return true
   if (scope !== undefined && scope !== 'assistant' && scope !== 'all') {
     // 非法配置值按保守处理：仅助理工作区注入。
@@ -55,7 +56,7 @@ export function isAssistantSession(context, config, workingDirectory) {
   const agent = agentOf(context)
   const cwd = agentCwd(agent, workingDirectory)
   if (cwd === null) return false
-  const assistant = config?.assistant_workspace
+  const assistant = readConfigValue(config?.assistant_workspace)
   if (typeof assistant !== 'string' || assistant === '') return false
   return canonical(cwd) === canonical(assistant)
 }

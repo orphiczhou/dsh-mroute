@@ -1,0 +1,45 @@
+{
+  "name": "@local/dsh-personal-core",
+  "version": "0.4.0-p2.1",
+  "private": true,
+  "description": "Personal chief-of-staff core for DeepSeek Harness: persona injection in a dedicated assistant workspace, cross-session project registry, goals, subagent dispatch and memory.",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib/",
+    "persona/",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.2.1-rc.3"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.19.0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "persona",
+    "memory",
+    "projects",
+    "zh-cn"
+  ],
+  "scripts": {
+    "check": "node --check index.js && node --check lib/config-schema.js && node --check lib/config-value.js && node --check lib/paths.js && node --check lib/assistant-scope.js && node --check lib/persona.js && node --check lib/projects.js && node --check lib/memory.js && node --check lib/format.js && node --check lib/fs-guard.js && node --check lib/tools/project.js && node --check lib/tools/goal.js && node --check lib/tools/run.js && node --check lib/tools/memory.js && node --check lib/tools/brief.js && node --check lib/voice/injector.js && node --check lib/voice/voice-gesture.js && node --check devtools/voice-spike.mjs",
+    "selfcheck": "node --test selfcheck/*.test.mjs"
+  }
+}

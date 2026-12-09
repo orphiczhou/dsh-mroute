@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { personaDir } from './paths.js'
 import { isAssistantSession, agentOf, agentSessionId } from './assistant-scope.js'
+import { readConfigValue } from './config-value.js'
 
 export const DEFAULT_SOUL = `你先给结论，再给依据；能说不；不谄媚；不确定就标不确定；不虚构证据。
 你优先保护用户的时间、上下文和不可逆决策。`
@@ -120,7 +121,7 @@ export function buildMemoryBlock(context, config, memoryStore, projectStore, cac
   if (cache instanceof Map && cache.has(sessionId)) return cache.get(sessionId)
   const activeProject = projectStore ? projectStore.active() : undefined
   const activeProjectId = activeProject ? activeProject.id : null
-  const maxChars = typeof config?.memory_boot_chars === 'number' ? config.memory_boot_chars : 2000
+  const maxChars = typeof readConfigValue(config?.memory_boot_chars) === 'number' ? readConfigValue(config?.memory_boot_chars) : 2000
   const text = memoryStore ? memoryStore.boot(activeProjectId, maxChars) : ''
   const scopeLabel = activeProject ? `用户级 + ${activeProject.title}` : '用户级'
   const block = text === '' ? '' : `## 已确认记忆（${scopeLabel}）\n${text}`

@@ -222,7 +222,7 @@ plugin-orb-quota/        # 大肥鱼浮球 × 多渠道额度（dsh-orb-cordis �
 plugin-lan-scheduler/    # LAN 多机 DSH 调度层（可靠性深化 + 审计）
 plugin-lan-status/       # 只读多节点状态面板（Host 值班台 + Client dock 入口，v0.3.0）
 plugin-lan-trust/        # 可信 LAN 自动登录网关（token→cookie，浏览器无 token）
-plugin-personal-core/    # 个人参谋长 P0（D:\DSH助理 身份/记忆/项目册/派发，见其 docs/01）
+plugin-personal-core/    # 参谋长 + orb 融合（浮球/会话树/项目册/派发/记忆，v0.6.0-p2.4，见其 docs/12）
 plugin-feishu-mirror/    # 飞书镜像插件（每根会话一个私密群）
 plugin-lark-kb-mcp/      # lark-mcp 包装插件（显式注入 credentials，修复模板启动失败）
 _template/               # 新插件脚手架

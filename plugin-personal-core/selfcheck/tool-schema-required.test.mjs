@@ -5,7 +5,6 @@ import { createGoalTool } from '../lib/tools/goal.js'
 import { createRunTool, createContinueTool } from '../lib/tools/run.js'
 import { createRememberTool, createRecallTool } from '../lib/tools/memory.js'
 import { createBriefTool } from '../lib/tools/brief.js'
-import { createUiTool } from '../lib/tools/ui.js'
 
 /**
  * 背景：智谱 coding 端点（glm-5.4 / glm-5.3-flash）对 tools schema 严格校验，
@@ -14,9 +13,9 @@ import { createUiTool } from '../lib/tools/ui.js'
  * 本文件防回归：遍历本插件注册的全部工具 schema，断言任何属性对象内不含布尔型 required。
  */
 
-/** 与 index.js 的 toolFactories 同名单（8 个 assistant_* 工具）；只读 schema，不执行 execute。 */
+/** 与 index.js 的 toolFactories 同名单（7 个 assistant_* 工具）；只读 schema，不执行 execute。assistant_ui 已随 P2.1 去 UI 化删除。 */
 function buildAllTools() {
-  const deps = { ctx: {}, config: {}, projects: null, memory: null, homeDir: null, ui: null }
+  const deps = { ctx: {}, config: {}, projects: null, memory: null, homeDir: null }
   return [
     createProjectTool(deps),
     createGoalTool(deps),
@@ -25,7 +24,6 @@ function buildAllTools() {
     createRememberTool(deps),
     createRecallTool(deps),
     createBriefTool(deps),
-    createUiTool(deps),
   ]
 }
 
@@ -66,9 +64,9 @@ function findBooleanRequired(schema) {
   return violations
 }
 
-test('tool-schema: 全部 8 个工具的属性对象内无布尔型 required（智谱端点 400 防回归）', () => {
+test('tool-schema: 全部 7 个工具的属性对象内无布尔型 required（智谱端点 400 防回归）', () => {
   const tools = buildAllTools()
-  assert.equal(tools.length, 8, '与 index.js toolFactories 注册的 8 个工具一一对应')
+  assert.equal(tools.length, 7, '与 index.js toolFactories 注册的 7 个工具一一对应')
   for (const tool of tools) {
     assert.ok(tool.name, '工具缺 name')
     assert.ok(tool.parameters, `${tool.name} 缺 parameters`)
