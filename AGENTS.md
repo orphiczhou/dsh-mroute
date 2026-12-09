@@ -95,7 +95,7 @@
   | 6 | ⛔ `opencodegosota` / `deepseek-v4-pro` | monthly · domestic_sota · 85 | 5h 0% · 本周 24% · 本月 100%（额度门沉底） |
   | 7 | ⛔ `opencode-go` / `qwen3.8-flash` | monthly · domestic_sota · 80 | 本月 100%（rate-limited，12-15 重置） |
 
-- **待用户拍板 / 待办**：①M5.2 五项裁决（实测档是否回写 `model_ratings`、4 条 tier `suggest` 是否采纳、截断口径、是否扩到 ≥20 题/维、`docs/12`+devlog §23 两处数字勘误）；②orb-quota 缺陷 D1（用户已裁定「浮球不改，记录计划待后续启动」）；③`opencode` 真机派遣需**新开顶层会话**（白名单快照坑，见 §4），本会话与全部子会话均受旧快照限制；④可选 `model_route_sync_models {apply:true}` 修 `opencode-go` 的 `longcat-2.5` 目录漂移。
+- **待办**：①M5.2 五项**已裁决：全部不动、留档参考**（2026-12-09；记录 [docs/17-m5.2-decisions-deferred.md](docs/17-m5.2-decisions-deferred.md)，三处已发现勘误只登记不改写；当前模型能力配置不动）；②orb-quota 缺陷 D1（用户已裁定「浮球不改，记录计划待后续启动」）；③`opencode` 真机派遣需**新开顶层会话**（白名单快照坑，见 §4），本会话与全部子会话均受旧快照限制；④可选 `model_route_sync_models {apply:true}` 修 `opencode-go` 的 `longcat-2.5` 目录漂移。
 - **里程碑历史**（M1 2026-11-13 → M4.13 2026-12-08，逐轮真机证据、devlog 节号、实测输出原文）→ **[docs/agents-archive.md](docs/agents-archive.md) §7**。
 
 ## 8. 项目指针（全量状态与证据在副档）

@@ -1455,3 +1455,20 @@ run_id 与落盘（`C:\Users\sir_c\.dsh\mroute\eval-history\`）：
 
 - 面板真机渲染（浏览器里 chip 配色、图例句排版、中英切换实际观感）由 lead 浏览器抽验——selfcheck 是 node:vm 假 React，不渲染真实 DOM。
 - 热重载生效（`plugin_manager set_bundle`，按红线由 lead 执行）本轮未做；真机快照里的 tight 渠道（如 zai-coding-cn 5h 100%）刷新后应显示 `⛔` 行。
+
+## 33. M5.2 五项决策裁决：全部不动、留档参考（2026-12-09，lead）
+
+### 33.1 裁决
+
+- 用户原话（2026-12-09）：「这些选项，都不要有动作，记录下来供以后参考。当前模型能力配置不动。」
+- 覆盖五项：①实测档回写 `model_ratings` ②7 条 tier `suggest` 采纳 ③截断口径 ④扩到 ≥20 题/维 ⑤三处数字勘误——全部**暂缓/不做**，仅留档。
+
+### 33.2 落点与零动作
+
+- 决策记录：`docs/17-m5.2-decisions-deferred.md`（五项逐条：当时建议、证据锚点、现状、复启触发条件；§3 登记三处勘误备查值；§4 复启流程）。
+- 零配置动作：`cordis.patch.yml` 未触碰（`model_ratings`/`tier`/`priority`/`models[]` 原样）；`docs/12`、`docs/13`、本档 §23 的数字未改写；未新增 `truncated` 披露字段；未扩题量。
+- 自检不变：`npm run check` exit 0、`selfcheck 209/209`（本轮只增文档，无代码改动；版本仍 `0.17.0-m4.17`）。
+
+### 33.3 后续
+
+- 任一项复启需用户重新拍板；三处勘误值见 `docs/17-m5.2-decisions-deferred.md` §3，可在下次修订 `docs/12`/`docs/13` 时顺带修正并留勘误块。
