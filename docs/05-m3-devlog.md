@@ -1394,3 +1394,34 @@ run_id 与落盘（`C:\Users\sir_c\.dsh\mroute\eval-history\`）：
 - `skills/mroute-dispatch/SKILL.md`：§二 step1 增 `view: "tree"` 用法；§三新增 ⛔ 语义条目（gate/tight 同码不同因）；§3.1 改写 `(#N⛔)`；新增 §3.2 建议树样例；§七工具表 `view` 闭集加 `tree`。
 - `skills/mroute-dispatch/references/tools.md`：`view` 行、`channels[]` 字段（`tight`/`dispatchable`/`unavailable_reason`）、`state` 语义、`dispatchable` 判定、文本渲染段（补 `renderTreeBody`）。
 - 已知取舍：①树的行序＝`models[]` 原序（不另按「可派遣数」重排）；②渠道序列仍受 `limit` 裁剪，`limit` 小于渠道数时树也只见前 N 行；③面板 chip 仍用「⚠ 沉底」文案（渲染面与工具面不共享图例），若要对齐同码可后续再改（本轮未做）。
+
+## 31. opencode 渠道：Zen 免费档三模型核查与撤下（2026-12-09，lead）
+
+### 31.1 需求与发现
+
+- 用户指令（2026-12-09）：「**opencode 渠道，新加了几个模型，你加入进来，评级排序。**」——`model_route_sync_models` dry-run 报 `opencode` 渠道缺三条：`mimo-v2.6-flash-free`、`muse-spark-1.3-contributor-free`、`space-bunny-free`（DSH provider 目录里已有）。
+- `apply:true` 先按字面执行，把三条写进 `channels[opencode].models`（8 条）；随后跑评级实测 `model_eval_run {models:[三条], allow_monthly:true, dry_run:false}`（run `eval-20261209-193147-876f`，15 次调用）——**全部失败**：`finish_kind=error`、`usage 0/0`、`error` 字段为空、每模型 5 次、`samples=0`、六维 `invalid(-1)`、`suggest.tier=''`。证据 JSONL：`C:\Users\sir_c\.dsh\mroute\eval-history\eval-20261209-193147-876f.jsonl`。
+- 直连 API 探针（读 `C:\Users\sir_c\.dsh\.credentials.yaml` 的 `OPENCODE_API_KEY`，只打印状态码与响应体，密钥不落盘）拿到决定性差异：
+  - **Go 端点** `POST https://opencode.ai/zen/go/v1/chat/completions`：三条全部 `400`，`{"error":{"type":"server_error","message":"Model <id> isn't included in OpenCode Go. See the models it includes at https://opencode.ai/console/go."}}`；同端点既有的 `qwen3.8-flash` / `deepseek-v4.1-flash` / `glm-5.3-flash` / `mimo-v2.6-flash` / `longcat-2.5` **全部 200**。
+  - **Zen 端点** `POST https://opencode.ai/zen/v1/chat/completions`：`mimo-v2.6-flash-free` → `429 {"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"}}`；`muse-spark-1.3-contributor-free`、`space-bunny-free` → `400 {"error":{"type":"server_error","message":"Upstream request failed: Model is unavailable."}}`；而 Go 订阅那批模型在 Zen 端点 → `402 {"error":{"type":"invalid_request_error","message":"This model is from OpenCode API, which is billed from your …"}}`（按量计费，不走订阅）。
+- 结论：这三条是 **Zen 端点的免费档模型，不属于 OpenCode Go 订阅**；且当前 mimo 免费额度已耗尽、另两条上游不可用 ⇒ **拿不到任何能力证据，按方法论不能评级**（无证据不评级）。把它留在 Go 渠道的 `models[]` 里，只会让派发建议指向必然 400 的模型。
+
+### 31.2 处置（用户裁决：撤下，文档登记）
+
+- 用户 2026-12-09 选择「撤下，文档登记（推荐）」。
+- `C:\Users\sir_c\.dsh\profiles\desktop\cordis.patch.yml` 两处撤下（改前备份 `cordis.patch.yml.bak-before-zen-free-remove-<时间戳>`）：
+  1. mroute 注册表 `channels[] - id: opencode` 的 `models[]` 删三条 → 回到 5 条（`qwen3.8-flash` / `deepseek-v4.1-flash` / `glm-5.3-flash` / `mimo-v2.6-flash` / `longcat-2.5`）；
+  2. DSH provider `providers - id: opencode` 的 `models[]` 删三条（该 provider 的 `baseURL` 是 `…/zen/go/v1`，永远 400，留在模型选择器里就是选型陷阱）。
+- `channels[opencode].manual.note` 追加一行登记（何时撤、为什么、证据指向本节）。
+- 保留：`model_eval` 里三条 orphan 记录（`samples=0`/六维 invalid）作为该轮评测的审计痕迹，不改写。
+- 校验：PyYAML（带 `!!js` tag 容忍装载器）解析 `cordis.patch.yml` → OK，25 个 patch；`model_route_query` 活读确认 `opencode` 行 `models=[qwen3.8-flash, deepseek-v4.1-flash, glm-5.3-flash, mimo-v2.6-flash, longcat-2.5]`，`manual.note` 新增行可见（宿主的配置服务热读文件，无需重启）。
+
+### 31.3 后续（未做，待用户决定）
+
+- 若日后要用 Zen 免费档，正规做法是**新建 provider `opencode-zen`**（`baseURL: https://opencode.ai/zen/v1` + 头 `x-opencode-session` + 同一 `OPENCODE_API_KEY`）再挂一条 mroute 渠道；且需先确认免费额度是否对 API key 开放（当前 429 文案指向 OpenCode 应用内使用）。
+- 评级仍缺证据：三条模型可调用后，再按 formal/3 或 lite 跑一轮才有分。按现行门槛（13/13 → Wilson 下界 0.7719）才能判 excellent。
+
+### 31.4 教训
+
+- **sync 的「目录缺了」不等于「渠道该有」**：DSH provider 目录可能含订阅外的模型；`model_route_sync_models` 只做 catalog→registry 对齐，不做「这个模型能不能真的打」的验证。加入新模型前先花一条 `curl` 验端点，比跑一整轮评测便宜得多。
+- 端点语义要分清：`/zen/go/v1` = Go 订阅；`/zen/v1` = Zen 按量/免费。两把 key（`OPENCODE_API_KEY` / `OPENCODE_GO_API_KEY`）额度独立，但同一 key 在两个端点上的错误码完全不同（400 vs 402/429），看错误码即可定位端点错配。
