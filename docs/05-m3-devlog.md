@@ -1425,3 +1425,33 @@ run_id 与落盘（`C:\Users\sir_c\.dsh\mroute\eval-history\`）：
 
 - **sync 的「目录缺了」不等于「渠道该有」**：DSH provider 目录可能含订阅外的模型；`model_route_sync_models` 只做 catalog→registry 对齐，不做「这个模型能不能真的打」的验证。加入新模型前先花一条 `curl` 验端点，比跑一整轮评测便宜得多。
 - 端点语义要分清：`/zen/go/v1` = Go 订阅；`/zen/v1` = Zen 按量/免费。两把 key（`OPENCODE_API_KEY` / `OPENCODE_GO_API_KEY`）额度独立，但同一 key 在两个端点上的错误码完全不同（400 vs 402/429），看错误码即可定位端点错配。
+
+## 32. M4.17：面板动态 chip 与工具面统一为 `⛔`（2026-12-09，chip-dev）
+
+### 32.1 需求
+
+- M4.16（§30）已把工具面（`mroute_dispatch_plan` / `model_route_query`）的「月套餐额度门关闭」与「动态沉底」统一成 `⛔`（§30.2 语义表），但设置面板动态 chip 仍是旧语义 `tight → ⚠ 沉底`，用户确认「面板动态 chip 也统一下」——§30.5 已知取舍③就此闭环。
+- 范围红线（任务书 §3）：只动渲染层（`client.js` + selfcheck 用例）；`plugin-mroute/lib/**` 一律不碰（`lib/tool-dispatch-plan.js` 只读对齐基准）；advisory-only 不变（无新增阻断、不接 tools.guard）；不 `install_bundle`、不改 `cordis.patch.yml`、不 git commit、不新增依赖；`package.json` 用 node 重写防 BOM。
+
+### 32.2 改动（`plugin-mroute/client.js` 24 行 + selfcheck 53 行 + 版本）
+
+- `client.js:140` / `client.js:265`：zh/en `dynamicHint` 增四态图例句——zh「行首标记（与工具面同码）：⛔=沉底，当前不可派遣；⚠=提示，仍可派遣；✓=正常；?=未知」；en「Row markers (same code as the tool surface): ⛔=sunk, not dispatchable now; ⚠=hint, still dispatchable; ✓=ok; ?=unknown」。全库不再出现「⚠ 沉底」旧措辞。
+- `dynamicChipOf`（`client.js:691-705`）：tight 分支 `⚠`→`⛔`（`:699`，tone 仍 `warn`，不新增 tone/主题 token）；hint 分支补 `⚠ ` 前缀（`:704`，tone 仍 `idle`）；unknown `?` 与 ok/无行 = null 不变。
+- `ChannelCard` chip 注释（`client.js:892`）同步新语义。
+- `DynamicCard`（`client.js:938-947` docstring / `:964` / `:966`）：摘要行「沉底」段加 `⛔` 前缀（`快照时间 … · ⛔ 沉底 N · 提示 M · 正常 K`，其余段按任务书保持）；行首四态图例按严重度重排：tight `⛔`（原 `⚠`）/ hint `⚠`（原 `·`）/ ok `✓` / unknown `?`。
+- `selfcheck/client.test.mjs`：M4.9 用例 4 处断言同步（`:575-578` 摘要含 `⛔`、tight 行 `⛔`、hint 行 `⚠`；`:584-590` tight chip `⛔` 开头带原因、hint chip `⚠` 前缀）；`:598` ops 注释更新；新增 M4.17 专测 `:674-721`（四态行各断言 glyph、图例句 zh+en、tight chip `⛔` 开头且带原因、hint chip `⚠`、zh 词典无「⚠ 沉底」、保存 ops 仍 10 条）。
+- `package.json:3`：`0.16.0-m4.16` → `0.17.0-m4.17`（node 重写，复核无 BOM）。
+
+**任务书勘误**：§2.5 写「保存 ops 仍 9 条」是 M4.15 之前的旧口径——M4.15 加 `window_5h_tight_pct` 后保存链恒为 10 条（`selfcheck/client.test.mjs:295`/`:422` 路径表 10 项）。本次改动不动保存链，断言仍 10，与「数量不因本次改动变化」的任务书本意一致。
+
+**语义判定依据**（hint 行 glyph 由 `·` 升为 `⚠`）：任务书 §2.2 目标图例「`⚠ · ✓ ?` → `⛔ · ⚠ · ✓ ?`」必含 `⚠`，四态中唯一承接「可派遣但有告警」语义的槽位是 hint——与 §30.2 表的 `⚠` 行逐字对位；chip 与快照卡行用同一 glyph，保证渠道卡/快照卡/工具面三方同一视觉语言（工具面行尾 `⚠ reason` 同款，`lib/tool-dispatch-plan.js:382`）。
+
+### 32.3 自检
+
+- `node --check client.js` exit 0；`npm.cmd run check` exit 0（28 个文件全过）；`npm.cmd run selfcheck` **209/209，0 fail**（基线 208 + M4.17 新用例 1，其余 13 个测试文件零改动全绿）。
+- 汇总断言（`node --test` 聚合行）：tests 209 / pass 209 / fail 0 / cancelled 0 / skipped 0。
+
+### 32.4 未自动化项
+
+- 面板真机渲染（浏览器里 chip 配色、图例句排版、中英切换实际观感）由 lead 浏览器抽验——selfcheck 是 node:vm 假 React，不渲染真实 DOM。
+- 热重载生效（`plugin_manager set_bundle`，按红线由 lead 执行）本轮未做；真机快照里的 tight 渠道（如 zai-coding-cn 5h 100%）刷新后应显示 `⛔` 行。

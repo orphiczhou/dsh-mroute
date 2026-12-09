@@ -572,20 +572,22 @@ describe('mroute settings section', () => {
     const cardText = text(card)
     assert.ok(cardText.includes('动态层（最近一次查询）'), '标题')
     assert.ok(cardText.includes('快照时间 · snapshot time 2026-11-20T19:00:00.000Z'), 'as_of 展示（中英并列标签）')
-    assert.ok(cardText.includes('沉底 1 · 提示 1 · 正常 0'), '摘要计数（M4.10 含正常数）')
-    assert.ok(cardText.includes('⚠ zai-coding-cn — 本周窗口 98.5%'), 'tight 行原因（⚠ 前缀）')
+    assert.ok(cardText.includes('⛔ 沉底 1 · 提示 1 · 正常 0'), '摘要计数（M4.10 含正常数；M4.17 沉底段 ⛔ 前缀）')
+    assert.ok(cardText.includes('⛔ zai-coding-cn — 本周窗口 98.5%'), 'tight 行原因（M4.17 ⛔ 前缀，与工具面同码）')
     assert.ok(cardText.includes('5h 2% · 本周 98.5%'), 'tight 行读数（windows 优先）')
-    assert.ok(cardText.includes('· deepseek-official — 5h 窗口 96%'), 'hint 行「·」前缀 + 原因')
+    assert.ok(cardText.includes('⚠ deepseek-official — 5h 窗口 96%'), 'hint 行 ⚠ 前缀 + 原因（M4.17：⚠=可派遣但有告警）')
 
-    // 2) 渠道卡 chip：tight → ⚠ warn；hint → idle；ok/无行 = 无 dynamic chip
+    // 2) 渠道卡 chip：tight → ⛔ warn（M4.17 与工具面同码）；hint → ⚠ idle；ok/无行 = 无 dynamic chip
     for (const toggle of find(view, (node) => node.type === 'button' && typeof node.props?.className === 'string' && node.props.className.includes('mroute-card-toggle'))) toggle.props.onClick()
     view = page.render()
     const chips = find(view, (node) => typeof node.props?.className === 'string' && node.props.className.includes('mroute-chip'))
-    const tightChip = chips.find((node) => text(node).includes('⚠ 本周窗口 98.5%'))
-    assert.ok(tightChip, 'tight chip（⚠ reason）')
+    const tightChip = chips.find((node) => text(node).includes('⛔ 本周窗口 98.5%'))
+    assert.ok(tightChip, 'tight chip（⛔ reason）')
+    assert.ok(text(tightChip).startsWith('⛔ '), 'tight chip 以 ⛔ 开头且带原因（M4.17）')
     assert.ok(tightChip.props.className.includes('is-warn'), 'tight chip warn 色')
     const hintChip = chips.find((node) => text(node).includes('5h 窗口 96%'))
     assert.ok(hintChip, 'hint chip（reason）')
+    assert.ok(text(hintChip).startsWith('⚠ '), 'hint chip ⚠ 前缀（可派遣但有告警，M4.17）')
     assert.ok(hintChip.props.className.includes('is-idle'), 'hint chip idle 色')
 
     // 3) 红线：保存 ops 不含 dynamic_snapshot（只读镜像）；保存后快照仍在 form
@@ -595,7 +597,7 @@ describe('mroute settings section', () => {
     assert.equal(page.mutateCalls.length, 1)
     const call = JSON.parse(JSON.stringify(page.mutateCalls[0]))
     assert.equal(call.ops.some((op) => op.path.join('.').startsWith('dynamic_snapshot')), false, 'ops 不含 dynamic_snapshot')
-    assert.equal(call.ops.length, 10, 'ops 为 10 条（M4.8 形状 + M4.12 dispatch_effort_policy + M4.15 5h 沉底阈值）')
+    assert.equal(call.ops.length, 10, 'ops 为 10 条（M4.8 形状 + M4.12 dispatch_effort_policy + M4.15 5h 沉底阈值；M4.17 任务书写「仍 9 条」是 M4.15 前旧口径，本次改动不动保存链，数量不变）')
     const after = page.plugin.__mroute.formFromView(withSnapshot)
     assert.equal(after.dynamic_snapshot.rows.length, 2, 'formFromView 仍读回快照（保存链不触碰该字段）')
 
@@ -667,5 +669,54 @@ describe('mroute settings section', () => {
     const neverText = text(neverPage.render())
     assert.ok(neverText.includes('尚未收到任何查询快照：在会话里执行一次 model_route_query 后回到本页。'), '空态文案')
     assert.ok(!neverText.includes('沉底 0 · 提示 0'), '空态不显示摘要')
+  })
+
+  it('M4.17 面板动态 chip 与工具面统一为 ⛔：tight=⛔ hint=⚠ unknown=?，摘要行含 ⛔，保存 ops 不变', async () => {
+    const four = JSON.parse(JSON.stringify(fixtureView))
+    four.value.dynamic_snapshot = {
+      as_of: '2026-12-09T20:00:00.000Z',
+      rows: [
+        { id: 'zai-coding-cn', state: 'tight', reason: '5h 窗口 100%（≥100% 沉底）', windows: '5h 100%', worst_used_pct: 100, low_balance: false, display: 'zhipu' },
+        { id: 'deepseek-official', state: 'hint', reason: '5h 窗口 96%（≥95%，不沉底）', windows: '5h 96%', worst_used_pct: 96, low_balance: false, display: 'deepseek' },
+        { id: 'deepseek-account', state: 'unknown', reason: '', windows: '', worst_used_pct: -1, low_balance: false, display: '' },
+        { id: 'xiaomi', state: 'ok', reason: '', windows: '💰 ¥23', worst_used_pct: -1, low_balance: false, display: 'xiaomi' },
+      ],
+    }
+    const page = loadSection({ namespaces: [four] })
+    page.render()
+    await page.flush()
+    let view = page.render()
+
+    // 1) 四态图例（按严重度）：tight ⛔ / hint ⚠ / unknown ? / ok ✓；摘要行「沉底」段 ⛔ 前缀
+    const card = find(view, (node) => typeof node.props?.className === 'string' && node.props.className.includes('mroute-dynamic'))[0]
+    assert.ok(card, '动态层快照卡存在')
+    const cardText = text(card)
+    assert.ok(cardText.includes('⛔ 沉底 1 · 提示 1 · 正常 1'), '摘要行含 ⛔（沉底段前缀，与工具面同码）')
+    assert.ok(cardText.includes('⛔ zai-coding-cn — 5h 窗口 100%'), 'tight 行 ⛔ 前缀')
+    assert.ok(cardText.includes('⚠ deepseek-official — 5h 窗口 96%'), 'hint 行 ⚠ 前缀')
+    assert.ok(cardText.includes('? deepseek-account — 未知'), 'unknown 行 ? 前缀（无法判定，不是不可派遣）')
+    assert.ok(cardText.includes('✓ xiaomi — 正常 · 💰 ¥23'), 'ok 行 ✓ 前缀（不变）')
+
+    // 2) 图例说明句进 dynamicHint（M4.17 zh/en 同步），且不出现「⚠ 沉底」旧措辞
+    assert.ok(cardText.includes('⛔=沉底，当前不可派遣'), 'zh 图例句（⛔ 语义）')
+    assert.ok(cardText.includes('⚠=提示，仍可派遣'), 'zh 图例句（⚠ 语义）')
+    assert.ok(String(page.plugin.__mroute.en.dynamicHint).includes('⛔=sunk, not dispatchable now'), 'en 图例句（⛔ 语义）')
+    assert.ok(!Object.values(page.plugin.__mroute.zh).some((value) => String(value).includes('⚠ 沉底')), 'zh 文案无「⚠ 沉底」旧措辞')
+
+    // 3) 渠道卡 chip：tight ⛔ 开头带原因；hint ⚠；unknown 行无对应渠道（deepseek-account 不在 fixture，chip 纯函数已在 M4.9 用例覆盖）
+    for (const toggle of find(view, (node) => node.type === 'button' && typeof node.props?.className === 'string' && node.props.className.includes('mroute-card-toggle'))) toggle.props.onClick()
+    view = page.render()
+    const chips = find(view, (node) => typeof node.props?.className === 'string' && node.props.className.includes('mroute-chip'))
+    const tightChip = chips.find((node) => text(node).startsWith('⛔ '))
+    assert.ok(tightChip && text(tightChip).includes('5h 窗口 100%'), 'tight 行 chip 以 ⛔ 开头且带原因')
+    assert.ok(tightChip.props.className.includes('is-warn'), 'tight chip warn 色（不新增 tone/主题 token）')
+    assert.ok(chips.some((node) => text(node).startsWith('⚠ 5h 窗口 96%')), 'hint chip ⚠ 前缀')
+
+    // 4) 红线不变：保存 ops 数量不因 M4.17 变化（渲染层统一，不动保存链）
+    const save = find(view, (node) => node.type === 'button' && node.children?.includes('保存'))[0]
+    save.props.onClick()
+    await page.settle()
+    assert.equal(page.mutateCalls.length, 1)
+    assert.equal(page.mutateCalls[0].ops.length, 10, 'ops 仍 10 条（M4.15 起基线；任务书「9 条」为旧口径）')
   })
 })

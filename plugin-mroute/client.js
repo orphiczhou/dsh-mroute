@@ -137,7 +137,7 @@ window.__ModuleLoader__.load({
       modelRatingHint: '按统一模型名登记（跨渠道同一模型只填一次）；「无」= 明确不具备该能力，与「未登记」不同。只作建议标注，不参与排序。',
       modelCapabilityChip: '档位',
       dynamicTitle: '动态层（最近一次查询）',
-      dynamicHint: '面板无法直连宿主，这里显示最近一次 model_route_query 写回的动态快照：全部渠道的当前读数（窗口百分比 / 金额余额）与沉底、提示原因。快照只读，保存不会修改它。',
+      dynamicHint: '面板无法直连宿主，这里显示最近一次 model_route_query 写回的动态快照：全部渠道的当前读数（窗口百分比 / 金额余额）与沉底、提示原因。行首标记（与工具面同码）：⛔=沉底，当前不可派遣；⚠=提示，仍可派遣；✓=正常；?=未知。快照只读，保存不会修改它。',
       dynamicEmpty: '尚未收到任何查询快照：在会话里执行一次 model_route_query 后回到本页。',
       dynamicSunk: '沉底',
       dynamicHinted: '提示',
@@ -262,7 +262,7 @@ window.__ModuleLoader__.load({
       modelRatingHint: 'Rated per canonical model name (fill once per model, not per channel). "none" = the model explicitly lacks that capability, unlike "unregistered" (no data). Advisory only — never affects ranking.',
       modelCapabilityChip: 'caps',
       dynamicTitle: 'Dynamic layer (last query)',
-      dynamicHint: 'The panel cannot reach the host directly; this shows the dynamic snapshot written by the last model_route_query: current readings for every channel (window percentages / money balance) plus sunk/hinted reasons. Read-only — saving never touches it.',
+      dynamicHint: 'The panel cannot reach the host directly; this shows the dynamic snapshot written by the last model_route_query: current readings for every channel (window percentages / money balance) plus sunk/hinted reasons. Row markers (same code as the tool surface): ⛔=sunk, not dispatchable now; ⚠=hint, still dispatchable; ✓=ok; ?=unknown. Read-only — saving never touches it.',
       dynamicEmpty: 'No query snapshot yet: run model_route_query once in a session, then come back to this page.',
       dynamicSunk: 'sunk',
       dynamicHinted: 'hinted',
@@ -689,18 +689,19 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 动态行 → 渠道卡 chip 描述（M4.9/M4.10）：ok 行/无行 = null（零噪音）。
-     * unknown（精度不明，预留态）给中性 `?` 芯片；hint 仍走 idle，原因优先。
+     * 动态行 → 渠道卡 chip 描述（M4.9/M4.10，M4.17 与工具面统一同码）：ok 行/无行 = null（零噪音）。
+     * tight = 当前不可派遣 → `⛔`+原因（warn 色，同 M4.16 工具面 ⛔ 语义：额度门/动态沉底都别派）；
+     * hint = 可派遣但有告警 → `⚠`+原因（idle 色）；unknown（数据未知）→ 中性 `?` 芯片。
      */
     function dynamicChipOf(row, text) {
       if (!row || row.state === 'ok') return null
       if (row.state === 'tight') {
-        return { key: 'dynamic', tone: 'warn', label: `⚠ ${row.reason || text.dynamicLowBalance}` }
+        return { key: 'dynamic', tone: 'warn', label: `⛔ ${row.reason || text.dynamicLowBalance}` }
       }
       if (row.state === 'unknown') {
         return { key: 'dynamic', tone: 'idle', label: `? ${row.reason || text.dynamicUnknown}` }
       }
-      return { key: 'dynamic', tone: 'idle', label: row.reason || row.windows || text.dynamicHinted }
+      return { key: 'dynamic', tone: 'idle', label: `⚠ ${row.reason || row.windows || text.dynamicHinted}` }
     }
 
     /** 按 id 查动态行（M4.10）：rows 覆盖全部渠道（含 ok 行），非 ok 行才产出 chip。 */
@@ -888,7 +889,7 @@ window.__ModuleLoader__.load({
         chip('priority', `priority ${channel.priority}`),
         channel.quota_platform ? chip('platform', channel.quota_platform) : null,
         chip('verified', channel.quota_account_verified ? text.verifiedOn : text.verifiedOff, channel.quota_account_verified ? 'ok' : 'idle'),
-        // M4.9 动态 chip：tight → ⚠ reason（warn）；hint → reason（idle）；无行/ok = 不渲染（零噪音）。
+        // M4.9 动态 chip（M4.17 同码）：tight → ⛔ reason（warn，不可派遣）；hint → ⚠ reason（idle，可派遣）；无行/ok = 不渲染（零噪音）。
         dynamicChipOf(props.dynamicRow, text)
           ? chip('dynamic', dynamicChipOf(props.dynamicRow, text).label, dynamicChipOf(props.dynamicRow, text).tone)
           : null,
@@ -936,8 +937,9 @@ window.__ModuleLoader__.load({
 
     /**
      * 动态层快照卡（M4.9 / M4.10，只读）：最近一次 model_route_query 写回的 dynamic_snapshot。
-     * M4.10：只要 as_of 非空就**永远**渲染摘要行（`快照时间 … · 沉底 N · 提示 M · 正常 K`）与
-     * 全部渠道行——state 映射 ⚠/·/✓/?，行尾读数优先 windows 否则 display（都空则不带）。
+     * M4.10：只要 as_of 非空就**永远**渲染摘要行（`快照时间 … · ⛔ 沉底 N · 提示 M · 正常 K`）与
+     * 全部渠道行——M4.17 起四态图例与工具面统一（按严重度排序）：`⛔`tight 不可派遣 / `⚠`hint 可派遣
+     * 但有告警 / `✓`ok 正常 / `?`unknown 未知；行尾读数优先 windows 否则 display（都空则不带）。
      * 旧实现按 rows.length 判空：rows 只存非 ok 行，于是「刚查过且全部正常」与「从没查过」
      * 在界面上完全一致，且各渠道窗口%/余额读数根本看不到（用户实测缺陷，M4.10 修）。
      * 只读镜像：不进保存链。
@@ -959,9 +961,9 @@ window.__ModuleLoader__.load({
           hasSnapshot
             ? h('div', {},
               h('p', { className: 'mroute-dynamic-summary' },
-                `${bi('dynamicAsOf')} ${snap.as_of} · ${text.dynamicSunk} ${tightCount} · ${text.dynamicHinted} ${hintCount} · ${text.dynamicNormalCount} ${okCount}`),
+                `${bi('dynamicAsOf')} ${snap.as_of} · ⛔ ${text.dynamicSunk} ${tightCount} · ${text.dynamicHinted} ${hintCount} · ${text.dynamicNormalCount} ${okCount}`),
               rows.map((row) => {
-                const glyph = row.state === 'tight' ? '⚠' : row.state === 'hint' ? '·' : row.state === 'unknown' ? '?' : '✓'
+                const glyph = row.state === 'tight' ? '⛔' : row.state === 'hint' ? '⚠' : row.state === 'unknown' ? '?' : '✓'
                 const reading = row.windows || row.display
                 const detail = row.reason || (row.state === 'ok' ? text.dynamicOk : row.state === 'unknown' ? text.dynamicUnknown : '')
                 const tail = [detail, reading].filter(Boolean).join(' · ')

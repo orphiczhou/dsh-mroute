@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mroute 评测三问 · 决策讲解页 · 2026-12-09</title>
+<script>
+/* 在 <head> 里尽早：(1) 标记 JS 可用，供 CSS 隐藏降级提示；(2) 恢复主题，避免闪烁。
+   沙箱环境 localStorage 会抛错 → 必须 try/catch。 */
+(function () {
+  var root = document.documentElement;
+  root.className += ' js';
+  try {
+    var m = localStorage.getItem('html-explainer-theme');
+    if (m === 'light' || m === 'dark') root.setAttribute('data-theme', m);
+  } catch (e) { /* 忽略：无存储权限 */ }
+})();
+</script>
+<style>
+  :root{
+    --bg:#f4f6f9; --card:#ffffff; --ink:#17212f; --ink2:#33414f; --muted:#67737f;
+    --line:#e1e7ee; --line2:#cfd8e3;
+    --brand:#2f6fed; --soft:#eaf1ff;
+    --ok:#177a4c; --ok-soft:#e7f6ee; --ok-line:#b7e0c9;
+    --warn:#9a5b00; --warn-soft:#fff4e2; --warn-line:#f0d9ad;
+    --bad:#b42318; --bad-soft:#fdeceb; --bad-line:#f3c9c4;
+    --shadow:0 1px 2px rgba(16,24,40,.05),0 10px 26px rgba(16,24,40,.06);
+    --radius:16px;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  html[data-theme="dark"]{
+    --bg:#0e1520; --card:#151f2c; --ink:#e8eef7; --ink2:#c3d0e0; --muted:#9bacbf;
+    --line:#243141; --line2:#314156;
+    --brand:#6ea1ff; --soft:#1a2740;
+    --ok:#58d29a; --ok-soft:#122a20; --ok-line:#24503c;
+    --warn:#f0b45a; --warn-soft:#2a2010; --warn-line:#574221;
+    --bad:#ff8a80; --bad-soft:#2c1614; --bad-line:#5a2b27;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 12px 30px rgba(0,0,0,.35);
+  }
+  @media (prefers-color-scheme: dark){
+    html:not([data-theme="light"]){
+      --bg:#0e1520; --card:#151f2c; --ink:#e8eef7; --ink2:#c3d0e0; --muted:#9bacbf;
+      --line:#243141; --line2:#314156;
+      --brand:#6ea1ff; --soft:#1a2740;
+      --ok:#58d29a; --ok-soft:#122a20; --ok-line:#24503c;
+      --warn:#f0b45a; --warn-soft:#2a2010; --warn-line:#574221;
+      --bad:#ff8a80; --bad-soft:#2c1614; --bad-line:#5a2b27;
+      --shadow:0 1px 2px rgba(0,0,0,.4),0 12px 30px rgba(0,0,0,.35);
+    }
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth;scroll-padding-top:64px}
+  body{margin:0;background:var(--bg);color:var(--ink);line-height:1.72;font-size:16px;
+    font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB",sans-serif;
+    -webkit-font-smoothing:antialiased;transition:background .18s,color .18s}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 22px}
+  h1,h2,h3,h4{margin:0;line-height:1.32}
+  h2{font-size:25px}h3{font-size:18px}
+  p{margin:.55em 0}
+  a{color:var(--brand);text-decoration:none}
+  code{font-family:var(--mono);font-size:.87em;background:var(--soft);border:1px solid var(--line);border-radius:5px;padding:1px 5px;word-break:break-all}
+  .muted{color:var(--muted)}
+  .small{font-size:13.4px}
+
+  /* 控制条 */
+  .topbar{position:sticky;top:0;z-index:30;backdrop-filter:blur(8px);
+    background:color-mix(in srgb, var(--card) 88%, transparent);
+    border-bottom:1px solid var(--line)}
+  .topbar .inner{max-width:1120px;margin:0 auto;padding:8px 22px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .topbar .brand{font-weight:700;font-size:14px;margin-right:auto;color:var(--ink2)}
+  .btn{font:inherit;font-size:13px;font-weight:600;cursor:pointer;border:1.5px solid var(--line2);
+    background:var(--card);color:var(--ink2);border-radius:999px;padding:5px 12px;transition:.15s}
+  .btn:hover{border-color:var(--brand);color:var(--brand)}
+  .btn:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+  .path-fallback{flex-basis:100%;font-size:12.4px;color:var(--muted);margin-top:2px}
+  .path-fallback code{user-select:all;background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:1px 6px}
+
+  /* 脚本未启用的降级提示：默认显示，html.js 时隐藏 */
+  .jsoff{margin:14px auto 0;max-width:1120px;padding:0 22px}
+  .jsoff .box{border:1px solid var(--warn-line);background:var(--warn-soft);color:var(--warn);
+    border-radius:12px;padding:11px 14px;font-size:13.6px;line-height:1.6}
+  html.js .jsoff{display:none}
+
+  /* 首屏 */
+  .hero{padding:34px 0 22px;background:linear-gradient(160deg,var(--card),var(--bg))}
+  .hero .kicker{font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--muted)}
+  .hero h1{font-size:31px;margin-top:8px;letter-spacing:.3px}
+  .hero .sub{margin-top:10px;color:var(--ink2);max-width:860px;font-size:16.2px}
+  .hero .meta{margin-top:12px;font-size:12.8px;color:var(--muted)}
+  .badges{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+  .badge{font-size:12.6px;font-weight:600;border-radius:999px;padding:4px 11px;border:1px solid}
+  .badge.ok{color:var(--ok);background:var(--ok-soft);border-color:var(--ok-line)}
+  .badge.warn{color:var(--warn);background:var(--warn-soft);border-color:var(--warn-line)}
+  .badge.bad{color:var(--bad);background:var(--bad-soft);border-color:var(--bad-line)}
+
+  nav.toc{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+  nav.toc a{font-size:12.8px;border:1px solid var(--line2);background:var(--card);border-radius:999px;padding:3px 11px;color:var(--ink2)}
+  nav.toc a:hover{border-color:var(--brand);color:var(--brand);text-decoration:none}
+
+  /* 内容 */
+  section{margin:26px 0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:24px 26px}
+  .sec-head{display:flex;align-items:baseline;gap:11px;flex-wrap:wrap;margin-bottom:4px}
+  .sec-no{font-family:var(--mono);font-size:12px;font-weight:700;color:var(--brand);background:var(--soft);border-radius:6px;padding:2px 7px}
+  .lead{color:var(--ink2);font-size:16.2px}
+  .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-top:16px}
+  .kpi{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--bg)}
+  .kpi .k{font-size:12px;color:var(--muted)}
+  .kpi .v{font-size:20px;font-weight:700;margin-top:3px}
+  .kpi .n{font-size:12px;color:var(--muted);margin-top:2px}
+  .kpi.ok .v{color:var(--ok)}.kpi.warn .v{color:var(--warn)}.kpi.brand .v{color:var(--brand)}.kpi.bad .v{color:var(--bad)}
+  .ev{display:inline-block;margin-top:8px;font-size:12.4px;color:var(--muted);
+    background:var(--bg);border:1px dashed var(--line2);border-radius:8px;padding:3px 8px}
+  .ev b{color:var(--ink2);font-weight:600}
+
+  /* 速览三问卡片 */
+  .dcards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:16px}
+  .dcard{border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:16px 18px;display:flex;flex-direction:column;gap:8px}
+  .dcard .dq{font-weight:700;font-size:15.6px}
+  .dcard .dq .no{font-family:var(--mono);font-size:11.5px;color:var(--brand);font-weight:700;margin-right:6px}
+  .dcard .da{border-left:3px solid var(--ok);background:var(--ok-soft);border-radius:0 10px 10px 0;padding:9px 12px}
+  .dcard .da .t{font-size:12px;font-weight:700;color:var(--ok);letter-spacing:1px}
+  .dcard .da .s{font-size:14.6px;font-weight:600;margin-top:2px}
+  .dcard .dr{font-size:13.6px;color:var(--ink2)}
+  .dcard .go{font-size:12.6px;margin-top:auto}
+  .dcard .go a{color:var(--brand);font-weight:600}
+
+  /* 建议/注意块 */
+  .advice{border:1px solid var(--ok-line);background:var(--ok-soft);border-radius:14px;padding:16px 20px;margin-top:14px}
+  .advice .at{font-size:12.5px;font-weight:700;color:var(--ok);letter-spacing:2px}
+  .advice .as{font-size:16.8px;font-weight:700;margin-top:4px}
+  .advice .ar{font-size:14.6px;color:var(--ink2);margin-top:6px}
+  .advice code{background:var(--card)}
+  .note{border:1px solid var(--warn-line);background:var(--warn-soft);color:var(--ink2);border-radius:12px;padding:11px 14px;font-size:13.8px;margin-top:12px}
+  .note b{color:var(--warn)}
+
+  /* 通用表格 */
+  .tbl{width:100%;border-collapse:collapse;font-size:14.2px;margin-top:12px}
+  .tbl th{text-align:left;border:1px solid var(--line);padding:8px 10px;background:var(--bg);color:var(--ink2);white-space:nowrap}
+  .tbl td{border:1px solid var(--line);padding:8px 10px;vertical-align:top}
+  .tbl .num{font-family:var(--mono);font-size:.92em;white-space:nowrap}
+  .tbl tr.hl td{background:var(--soft)}
+  .tblwrap{overflow-x:auto;margin-top:12px}
+
+  /* 公式块 */
+  .formula{font-family:var(--mono);font-size:14px;background:var(--bg);border:1px dashed var(--line2);
+    border-radius:12px;padding:12px 16px;margin-top:12px;line-height:1.9;overflow-x:auto;white-space:nowrap}
+  .formula .cmt{color:var(--muted);font-family:system-ui,"Microsoft YaHei",sans-serif;font-size:13px}
+
+  /* 卡片选择：静态全显示，JS 接管后只显示选中 */
+  .pickbar{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+  .pick{text-align:left;font:inherit;color:inherit;cursor:pointer;background:var(--card);
+    border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;transition:.15s;
+    display:flex;flex-direction:column;gap:3px}
+  .pick:hover{border-color:var(--brand)}
+  .pick[aria-pressed="true"]{border-color:var(--brand);box-shadow:0 0 0 3px color-mix(in srgb, var(--brand) 18%, transparent)}
+  .pick .pk{font-family:var(--mono);font-size:11.5px;color:var(--brand);font-weight:700}
+  .pick .pn{font-weight:700;font-size:15px}
+  .pick .ps{font-size:12.5px;color:var(--muted)}
+  .panel{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:16px 18px;margin-top:12px}
+  html.js .panel{display:none}
+  html.js .panel.active{display:block}
+  .prow{display:grid;grid-template-columns:120px 1fr;gap:12px;padding:8px 0;border-bottom:1px dashed var(--line)}
+  .prow:last-child{border-bottom:none}
+  .prow .k{font-size:12.5px;color:var(--muted);font-weight:600;padding-top:2px}
+  .prow .v{font-size:14.6px;color:var(--ink2)}
+
+  /* 折叠 */
+  details.tl{border:1px solid var(--line);border-radius:12px;background:var(--card);margin-top:10px;overflow:hidden}
+  details.tl summary{cursor:pointer;padding:11px 15px;font-weight:600;font-size:15px;list-style:none;display:flex;gap:10px;align-items:baseline}
+  details.tl summary::-webkit-details-marker{display:none}
+  details.tl summary .chev{margin-left:auto;color:var(--muted);font-size:11px;transition:transform .18s}
+  details.tl[open] summary .chev{transform:rotate(90deg)}
+  details.tl .body{padding:2px 16px 14px;border-top:1px solid var(--line);font-size:14.4px;color:var(--ink2)}
+
+  /* 图表 */
+  .figure{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:10px;margin-top:14px}
+  .figure figcaption{font-size:12.8px;color:var(--muted);padding:6px 6px 2px}
+  svg{display:block;width:100%;height:auto}
+  .svgbox{padding:6px 4px 0}
+
+  /* 阶梯/流程小标签 */
+  .pill{display:inline-block;font-family:var(--mono);font-size:12px;font-weight:700;border-radius:7px;padding:2px 8px;border:1px solid var(--line2);background:var(--bg);color:var(--ink2);margin:0 2px}
+
+  footer{border-top:1px solid var(--line);margin-top:36px;padding:22px 0 40px;background:var(--bg)}
+  footer p{font-size:13px;color:var(--muted);margin:.3em 0}
+
+  /* toast */
+  #toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);opacity:0;pointer-events:none;
+    background:var(--ink);color:var(--bg);font-size:13.4px;padding:9px 16px;border-radius:999px;
+    transition:opacity .18s,transform .18s;z-index:50;max-width:80vw}
+  #toast.show{opacity:1;transform:translate(-50%,0)}
+
+  @media (max-width:1060px){ .kpis{grid-template-columns:repeat(3,1fr)} .pickbar{grid-template-columns:1fr} .dcards{grid-template-columns:1fr} }
+  @media (max-width:720px){ .card{padding:18px 16px} .wrap{padding:0 14px} .prow{grid-template-columns:1fr} .hero h1{font-size:24px} .kpis{grid-template-columns:repeat(2,1fr)} }
+
+  @media print{
+    .topbar,.jsoff,nav.toc,#toast{display:none!important}
+    body{background:#fff;color:#111}
+    .card,.panel,details.tl{box-shadow:none;border-color:#ccc;break-inside:avoid}
+    html.js .panel{display:block}
+    a{color:#111;text-decoration:underline}
+  }
+</style>
+</head>
+<body data-page-path="D:\Codes\DSH小插件\docs\16-eval-decisions-explainer.html">
+
+<div class="topbar">
+  <div class="inner">
+    <span class="brand">mroute · 评测三问决策讲解</span>
+    <button class="btn" id="theme-toggle" type="button" aria-pressed="false" title="切换色调：自动 / 浅色 / 深色">🌗 自动</button>
+    <button class="btn" id="copy-path" type="button">复制本页路径</button>
+    <button class="btn" id="expand-btn" type="button">展开全部</button>
+    <button class="btn" id="print-btn" type="button">打印 / PDF</button>
+  </div>
+</div>
+
+<!-- 降级提示：脚本被禁用时（例如 DSH 文档预览的静态模式）显示，html.js 时自动隐藏。
+     不用 <noscript>：DSH 静态预览会把 noscript 从白名单里删掉。 -->
+<div class="jsoff">
+  <div class="box">
+    <b>当前是静态预览：脚本未启用。</b>页面正文、表格与折叠项仍然可读，但「切换色调 / 复制路径 / 选项卡片切换」等交互不可用，选项对比面板会全部平铺显示。
+    在 DSH 里获得完整交互：<b>设置 → 通用 → Coding Tools（开发者工具）</b>打开，或点预览右上角<b>「在应用外打开」</b>用系统浏览器查看。
+  </div>
+</div>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="kicker">mroute · M5.4 决策讲解 · 给项目负责人</div>
+    <h1>评测跑完了，三个口径问题等你拍板</h1>
+    <p class="sub">七个模型、每个 54 次调用的自动评测已经完成并冻结存档。本页把三个悬而未决的决策讲成人话：每一问都给「它是什么、有哪些选项、各自代价」，并给出明确建议——<b>建议只是建议，最终由你拍板</b>。</p>
+    <div class="badges">
+      <span class="badge ok">✅ 评测已完成（七模型 formal/2）</span>
+      <span class="badge warn">⏳ 三项待你裁决</span>
+      <span class="badge ok">🔒 tier / priority 零改写</span>
+    </div>
+    <div class="meta">事实截至 <b>2026-12-09</b>（评测数字截至 <b>2026-11-22</b> 七模型终态）· 单文件、离线可开 · 本页不改变任何代码或配置</div>
+    <nav class="toc">
+      <a href="#overview">一页速览</a>
+      <a href="#background">背景：评测测什么</a>
+      <a href="#d1">决策一 · 档位建议</a>
+      <a href="#d2">决策二 · 截断口径</a>
+      <a href="#d3">决策三 · 题量</a>
+      <a href="#relmap">三问关系</a>
+      <a href="#glossary">术语表</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- ═══════════════ §0 一页速览 ═══════════════ -->
+  <section id="overview">
+    <div class="card">
+      <div class="sec-head"><span class="sec-no">00</span><h2>一页速览</h2></div>
+      <p class="lead">三句话总括：<b>评测体系已经稳定并能自证可信</b>；<b>留下的三个问题都是「口径怎么定」而不是「做得对不对」</b>；<b>每一问的答案都只改规则、不改既有成绩</b>。三张卡片是三个问题的建议一览，细节点卡片下方链接进对应章节。</p>
+
+      <div class="kpis">
+        <div class="kpi brand"><div class="k">受测模型</div><div class="v">7</div><div class="n">4 prepaid + 2 GLM + 1 qwen</div></div>
+        <div class="kpi"><div class="k">每模型调用</div><div class="v">54</div><div class="n">52 判分 + 2 哨兵</div></div>
+        <div class="kpi warn"><div class="k">满分并列</div><div class="v">5 / 7</div><div class="n">区分度已耗尽</div></div>
+        <div class="kpi ok"><div class="k">截断数</div><div class="v">0</div><div class="n">formal/2 全部 run</div></div>
+        <div class="kpi"><div class="k">待你拍板</div><div class="v">3 项</div><div class="n">见下方三卡</div></div>
+        <div class="kpi ok"><div class="k">自动写回</div><div class="v">0 条</div><div class="n">tier / priority 未动一字</div></div>
+      </div>
+
+      <div class="dcards">
+        <div class="dcard">
+          <div class="dq"><span class="no">问一</span>档位建议（tier suggest）要不要采纳？</div>
+          <div class="da"><div class="t">建 议</div><div class="s">暂不采纳：保持「只记录、不写回」的现状</div></div>
+          <div class="dr">七个模型里五个满分并列，「都提一档」等于「都没提」——建议已经没有信息量；档位与优先级是你手工维护的判断层，机器该递参考，不该代笔。</div>
+          <div class="go"><a href="#d1">展开决策一 →</a></div>
+        </div>
+        <div class="dcard">
+          <div class="dq"><span class="no">问二</span>截断的题算不算进分母？</div>
+          <div class="da"><div class="t">建 议</div><div class="s">维持现行「不计分母」口径 + 强制披露截断数</div></div>
+          <div class="dr">截断是「答题纸不够」不是「不会做题」；把纸不够记成能力不足，会在预算给足的复测里自相矛盾——上一轮同一模型满分、零截断。</div>
+          <div class="go"><a href="#d2">展开决策二 →</a></div>
+        </div>
+        <div class="dcard">
+          <div class="dq"><span class="no">问三</span>要不要把题量扩到 ≥20 题/维？</div>
+          <div class="da"><div class="t">建 议</div><div class="s">暂不扩：保持 13 题/维冻结；要分高下先加难度</div></div>
+          <div class="dr">加题量只抬高「满分模型」的置信下界，不会让失分模型翻盘；并列第一的解法是出更难的题，不是把同一张卷子印厚——而且成本要多付一半。</div>
+          <div class="go"><a href="#d3">展开决策三 →</a></div>
+        </div>
+      </div>
+      <span class="ev"><b>建议依赖的核心事实：</b><code>docs/13 §9.5</code>（七模型终态表）· <code>docs/12 §2</code>（formal/1 截断案例）· <code>lib/eval/score.mjs</code>（口径与公式实现）</span>
+    </div>
+  </section>
+
+  <!-- ═══════════════ §1 背景 ═══════════════ -->
+  <section id="background">
+    <div class="card">
+      <div class="sec-head"><span class="sec-no">01</span><h2>背景：这套评测到底在测什么</h2></div>
+      <p class="lead">一句话：<b>让插件自己出一套小考卷、自动判分、把结论摆到你面前，由人决定用不用</b>——取代过去「能力档位靠人工猜」的做法。评测结果只是一份参考材料，排序、档位、优先级全部维持人工维护。</p>
+
+      <h3>考卷长什么样（54 次调用怎么来的）</h3>
+      <p>正式卷（版本号 formal/2）一共 55 道题，其中 1 道「看图题」按设计不发起调用（见下表），所以每个模型实际调用 <b>54 次</b>：</p>
+      <div class="tblwrap"><table class="tbl">
+        <thead><tr><th>题型</th><th>数量</th><th>计不计分</th><th>白话解释</th></tr></thead>
+        <tbody>
+          <tr><td>判分题（coding / tools / long_context / orchestration 四个维度）</td><td class="num">13 × 4 = 52</td><td>✅ 计分</td><td>写代码、调用工具、长文找信息、输出计划结构——四类可以「对答案」的任务</td></tr>
+          <tr><td>校准哨兵（world_knowledge）</td><td class="num">2</td><td>⏱ 只校准不计分</td><td>两道送分题，用来确认「判卷人」（判分器）本身没坏；答错说明判分流程出了问题，整轮成绩作废</td></tr>
+          <tr><td>看图题（vision）</td><td class="num">1</td><td>❌ 恒不评</td><td>测试通道会把图片转成文字占位，模型「答对」不等于「看见」——宁可不给分，不给假分</td></tr>
+        </tbody>
+      </table></div>
+      <p class="small muted">「维度」= 能力的一个侧面。六维里只有四个能确定性判分；判分方式是「对答案」（文本锚点、数值、JSON 结构、工具调用参数匹配），全程不请第二个大模型当裁判，避免裁判自己引入偏差。每道判分题还带一组「双向自证」样例（该给分的能给分、不该给分的能给不通过），本轮 52/52 双向通过，判分器健康。</p>
+      <span class="ev"><b>证据：</b><code>docs/13 §1</code>（题集与调用纪律）· <code>docs/10 §5</code>（六维设计）</span>
+
+      <h3>分数怎么算</h3>
+      <p>每道判分题对/错二选一；单维分数 = 通过数 ÷ 有效题数；总分（composite）= 四个维度正确率的算术平均。评级不只看正确率，还要看一个更保守的量：<b>Wilson 95% 下界</b>——把它想成「考虑到只考了这么几题，这个模型的真实水平<b>至少</b>有多高」的估计。样本越少，这个下界被压得越低（这就是小样本受罚）。</p>
+      <div class="formula">
+        单维分数 p = 通过数 ÷ n　　总分 composite = 四维 p 的平均<br>
+        Wilson 95% 下界 = ( p + z²/2n − z·√( p(1−p)/n + z²/4n² ) ) ÷ ( 1 + z²/n )，z = 1.96<br>
+        <span class="cmt">全对（p=1）时化简为：下界 = n ÷ (n + 3.8416) —— 题数越多，下界越接近 1</span>
+      </div>
+      <p>评级门槛（取档公式）：<span class="pill">excellent</span> 需「下界 ≥ 0.75 <b>且</b> 正确率 ≥ 0.92」；<span class="pill">good</span> 需下界 ≥ 0.55；<span class="pill">fair</span> 需正确率 ≥ 0.30；再往下 <span class="pill">none</span>；某维有效题不足 6 道 → <span class="pill">无数据</span>（宁缺毋假）。</p>
+      <span class="ev"><b>证据：</b><code>lib/eval/score.mjs</code>（wilsonLowerBound / suggestRating）· <code>docs/13 §3</code></span>
+
+      <h3>七模型成绩单（formal/2 冻结口径）</h3>
+      <div class="tblwrap"><table class="tbl">
+        <thead><tr><th>排名</th><th>模型</th><th>渠道 / 付费类型</th><th>判分</th><th>总分</th><th>下界</th><th>评级</th><th>唯一失分点</th></tr></thead>
+        <tbody>
+          <tr class="hl"><td class="num">1</td><td>deepseek-flash</td><td>deepseek-official / 按量付费</td><td class="num">52/52</td><td class="num">1.0000</td><td class="num">.9312</td><td>excellent</td><td>—</td></tr>
+          <tr class="hl"><td class="num">1</td><td>deepseek-v4-pro</td><td>deepseek-official / 按量付费</td><td class="num">52/52</td><td class="num">1.0000</td><td class="num">.9312</td><td>excellent</td><td>—</td></tr>
+          <tr class="hl"><td class="num">1</td><td>glm-5.3</td><td>zai-coding-cn / 包月</td><td class="num">52/52</td><td class="num">1.0000</td><td class="num">.9312</td><td>excellent</td><td>—</td></tr>
+          <tr class="hl"><td class="num">1</td><td>glm-5.3-flash</td><td>zai-coding-cn / 包月</td><td class="num">52/52</td><td class="num">1.0000</td><td class="num">.9312</td><td>excellent</td><td>—</td></tr>
+          <tr class="hl"><td class="num">1</td><td>qwen3.8-flash</td><td>opencode-go / 包月</td><td class="num">52/52</td><td class="num">1.0000</td><td class="num">.9312</td><td>excellent</td><td>—</td></tr>
+          <tr><td class="num">6</td><td>mimo-v2.6-pro</td><td>xiaomi / 按量付费</td><td class="num">50/52</td><td class="num">.9615</td><td class="num">.8702</td><td>excellent</td><td>tools 11/13（两题没发起工具调用）</td></tr>
+          <tr><td class="num">7</td><td>mimo-v2.6-flash</td><td>xiaomi / 按量付费</td><td class="num">48/52</td><td class="num">.9231</td><td class="num">.8183</td><td>excellent</td><td>四个维度各错 1 题</td></tr>
+        </tbody>
+      </table></div>
+      <p class="small muted">读表要点：五个模型满分并列——excellent 门槛在 13 题/维下几乎只区分「全对」与「错 ≥2 题」；若目标是分辨模型，应看失分题的具体形态而不是总分。单维 13 题全对时下界只有 0.7719，错 1 题就掉到 0.6669（good）——「一题决定档位」。</p>
+      <span class="ev"><b>证据：</b><code>docs/13 §9.5</code>（七模型对比表与读表要点）</span>
+
+      <h3>几条贯穿全局的纪律</h3>
+      <div class="tblwrap"><table class="tbl">
+        <thead><tr><th>纪律</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td>只参考不强制（advisory-only）</td><td>mroute 的所有输出都是给会话和用户的「提醒」，不阻断、不改写、不代决策；最终选择权永远在会话与用户</td></tr>
+          <tr><td>四层覆盖链</td><td>人工手动指定 ＞ 渠道档位/优先级 ＞ 人工填的六维档位（model_ratings）＞ 机器实测建议（suggest，仅展示）——实测永远不覆盖人工登记，只提示</td></tr>
+          <tr><td>写回面只有两处</td><td>评测只写 model_eval（分数与建议）和 eval_status（运行状态）两个顶层字段；渠道的 tier/priority、model_ratings 一律不碰</td></tr>
+          <tr><td>成本四道闸</td><td>单题输出上限、单轮调用上限（硬顶 80）、渠道白名单（默认只测按量付费渠道）、日预算 300 次调用</td></tr>
+        </tbody>
+      </table></div>
+      <span class="ev"><b>证据：</b><code>AGENTS.md §4</code>（advisory-only 红线）· <code>docs/10 §2</code>（覆盖链）· <code>plugin-mroute/lib/tool-eval-run.mjs</code>（写回面与成本闸）</span>
+
+      <details class="tl">
+        <summary><span>考卷的演进史 &amp; 「思考等级」为什么钉在 high</span><span class="chev">▶</span></summary>
+        <div class="body">
+          <p><b>三轮演进</b>：lite/1（6 题、5 次调用/模型，摸底用）→ formal/1（36 判分 + 2 哨兵，38 次调用/模型）→ formal/2（52 判分 + 2 哨兵，54 次调用/模型，输出预算大幅提高）。formal/2 已于 2026-11-22 按用户裁决冻结存档：题目规模够了，体系不再改，后续只在有新模型加入时复用同一套卷子。</p>
+          <p><b>思考等级（effort）</b>：让模型「想多深再动笔」的档位。评测统一钉死在 high，保证跨模型可比（否则比的是不同档位）。另有一轮专门的 A/B 实测（两模型、high 对 max、共 216 次调用）证明：<b>max 相对 high 没有任何正确率收益</b>（四组全部 52/52，逐题判定完全一致），代价是输出 token +22%~+24%、deepseek-v4-pro 首字等待 +52%。所以「high 足够」是实测结论，不是省钱的借口。</p>
+          <p class="small muted">证据：<code>docs/13 §9.6</code>（冻结声明）· <code>docs/14 §0/§5</code>（effort A/B）</p>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- ═══════════════ §2 决策一 ═══════════════ -->
+  <section id="d1">
+    <div class="card">
+      <div class="sec-head"><span class="sec-no">02</span><h2>决策一：档位建议（tier suggest）要不要采纳</h2></div>
+      <p class="lead">结论先行：<b>评测每次跑完，都会顺手写一条「建议把这个模型升一档、加几分」进配置——目前七条建议全部躺在配置里，一个字都没被采纳</b>。要决定的是：这些建议接下来怎么处理。</p>
+
+      <h3>它是什么</h3>
+      <p>「tier」是渠道的能力档位标签，三档：<span class="pill">bulk</span>（经济舱）→ <span class="pill">domestic_sota</span>（国内旗舰）→ <span class="pill">overseas_sota</span>（海外旗舰）。「priority」是同档内的排序加分。评测结束后，工具会按规则给每个模型写一条建议（suggest）：<b>档位升一级 + 优先级加 0~10 分</b>。触发门槛是「有效样本 ≥ 12 且 Wilson 下界 ≥ 0.75」；已顶格的不再建议升级；样本不足 12 时只允许建议加分、不允许建议升档（叫 provisional，临时结论）。</p>
+      <p>关键性质：<b>这条建议只是写进配置的一个字段，排序引擎完全不消费它</b>——不采纳它就永远只是纸面参考。这与 mroute 的「只参考不强制」红线一致。</p>
+      <span class="ev"><b>证据：</b><code>lib/eval/score.mjs</code>（suggest 决胜规则与 advisory-only 注释）· <code>docs/10 §6</code></span>
+
+      <h3>现状：七条建议，零采纳</h3>
+      <div class="tblwrap"><table class="tbl">
+        <thead><tr><th>模型</th><th>当前档位</th><th>机器建议</th><th>优先级加分</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr><td>deepseek-flash</td><td>domestic_sota</td><td>→ overseas_sota</td><td class="num">+10</td><td>未应用</td></tr>
+          <tr><td>deepseek-v4-pro</td><td>domestic_sota</td><td>→ overseas_sota</td><td class="num">+10</td><td>未应用</td></tr>
+          <tr><td>glm-5.3</td><td>domestic_sota</td><td>→ overseas_sota</td><td class="num">+10</td><td>未应用</td></tr>
+          <tr><td>glm-5.3-flash</td><td>domestic_sota</td><td>→ overseas_sota</td><td class="num">+10</td><td>未应用</td></tr>
+          <tr><td>qwen3.8-flash</td><td>domestic_sota</td><td>→ overseas_sota</td><td class="num">+10</td><td>未应用</td></tr>
+          <tr><td>mimo-v2.6-flash</td><td>bulk</td><td>→ domestic_sota</td><td class="num">+8</td><td>未应用</td></tr>
+          <tr><td>mimo-v2.6-pro</td><td>bulk</td><td>→ domestic_sota</td><td class="num">+9</td><td>未应用</td></tr>
+        </tbody>
+      </table></div>
+      <p class="small muted">加分值由分数换算（(总分 − 0.5) × 20，封顶 ±10）：满分 1.0000 → +10；0.9231 → +8；0.9615 → +9。佐证「未应用」：zai 渠道的 tier 仍是 domestic_sota、priority 仍是 90，与建议相反即为证据。早期报告只覆盖前四个按量付费模型时表述为「4 条」，补测 GLM 与 qwen 后为 7 条，以七模型终态为准。</p>
+      <span class="ev"><b>证据：</b><code>docs/13 §2/§8.3/§9.3</code>（各模型 suggest）· <code>docs/13 §8.5</code>（zai 行原样未动）</span>
+
+      <h3>三个选项与各自代价（点卡片切换）</h3>
+      <div class="pickbar" role="group" aria-label="决策一选项">
+        <button class="pick" type="button" data-k="a" aria-pressed="true">
+          <span class="pk">A</span><span class="pn">不采纳（现状）</span><span class="ps">建议留在配置里当参考，不动任何排序字段</span>
+        </button>
+        <button class="pick" type="button" data-k="b" aria-pressed="false">
+          <span class="pk">B</span><span class="pn">面板显式提示</span><span class="ps">把建议摆到查询/面板可见处，仍无应用按钮</span>
+        </button>
+        <button class="pick" type="button" data-k="c" aria-pressed="false">
+          <span class="pk">C</span><span class="pn">一键应用按钮</span><span class="ps">面板加「确认采纳」，点了才写 tier/priority</span>
+        </button>
+      </div>
+
+      <article class="panel active" data-k="a">
+        <h3>A · 不采纳（维持现状）</h3>
+        <div class="prow"><div class="k">默认行为</div><div class="v">建议值照写进 model_eval（留档），面板只有一行「评测状态」文本；排序链继续完全无视它。</div></div>
+        <div class="prow"><div class="k">代价</div><div class="v">建议信息基本闲置——只有翻配置才看得见，面板读者感知不到「机器认为谁被低估了」。</div></div>
+        <div class="prow"><div class="k">风险</div><div class="v">几乎为零：不改任何行为，不碰红线，零工程量。</div></div>
+        <div class="prow"><div class="k">适合时机</div><div class="v">区分度耗尽、建议普遍「无信息量」的当下。</div></div>
+        <div class="prow"><div class="k">推荐度</div><div class="v">★★★★★（当前最优；将来想用再升级到 B）</div></div>
+      </article>
+      <article class="panel" data-k="b">
+        <h3>B · 只在面板提示</h3>
+        <div class="prow"><div class="k">默认行为</div><div class="v">查询结果/面板里给建议加一行显式展示（例如「实测建议：domestic_sota → overseas_sota，未应用」），人看得见、机器不执行。</div></div>
+        <div class="prow"><div class="k">代价</div><div class="v">小：展示层加字段，不碰排序键、不碰写回面（评测体系已冻结，属展示增强）。</div></div>
+        <div class="prow"><div class="k">风险</div><div class="v">提示疲劳与误读：满分并列时期「7 条全建议升档」容易读成「都该升」。展示时应同时给出失分形态，避免只看结论。</div></div>
+        <div class="prow"><div class="k">适合时机</div><div class="v">你希望定期扫一眼「机器怎么评价我的模型组合」，但保留全部人工控制。</div></div>
+        <div class="prow"><div class="k">推荐度</div><div class="v">★★★★（远期升级方向；比 A 多一点信息，不越权）</div></div>
+      </article>
+      <article class="panel" data-k="c">
+        <h3>C · 一键应用（确认采纳按钮）</h3>
+        <div class="prow"><div class="k">默认行为</div><div class="v">面板加「确认采纳」按钮，人工点击后才把 tier/priority 写进渠道配置。设计初衷即「写回只有一个入口：人点确认，工具永不自动改」。</div></div>
+        <div class="prow"><div class="k">代价</div><div class="v">工程最重：写回入口、幂等（重复点击）、审计留痕、面板交互，且评测体系已冻结——等于重开一个开发面。</div></div>
+        <div class="prow"><div class="k">风险</div><div class="v">①<b>粒度错配</b>：建议挂在「模型」名下，tier 却是「渠道」字段——一个渠道多个模型，采纳两条同名建议实际改的是同一个渠道，还会影响同渠道里<b>没被评测过</b>的模型；②<b>样本依据薄</b>：52 道模板化合成题不等于真实工作负载（题面代表性是登记在案的局限）；③<b>覆盖人工语义</b>：priority 是你手工调的排序权重，机器加分叠加后人工语义被稀释；④advisory-only 红线虽不禁止「人点按钮」，但当前满分并列时期点了也没意义。</div></div>
+        <div class="prow"><div class="k">适合时机</div><div class="v">题集区分度恢复（见决策三）、建议重新有信息量、且写回粒度问题已有设计答案之后。</div></div>
+        <div class="prow"><div class="k">推荐度</div><div class="v">★★（现阶段不建议做）</div></div>
+      </article>
+
+      <div id="d1-advice" class="advice">
+        <div class="at">建 议</div>
+        <div class="as">暂不采纳（选项 A）：七条建议全部留档不应用；将来想用，先升级到「面板提示」，不做一键应用。</div>
+        <div class="ar">一句理由：<b>五个模型满分并列时，「都建议升一档」等于「谁都没被特别推荐」——建议已无信息量；档位与优先级是你手工维护的判断层，机器建议的职责是递参考，不是代笔。</b>补充：若将来要人工动档位，mimo 两条 bulk → domestic_sota 是唯一带失分信息的建议（48/52、50/52），值得先看它们的失分题形态再定；五条 → overseas_sota 的建议则等题集区分度恢复后再议（见决策三）。</div>
+      </div>
+      <span class="ev"><b>证据：</b><code>docs/13 §6.8</code>（待裁决原文）· <code>docs/13 §9.6</code>（写回政策：tier/priority 一律人工维护）· <code>docs/10 §1/§2</code>（跨渠道去重与覆盖链设计）</span>
+    </div>
+  </section>
+
+  <!-- ═══════════════ §3 决策二 ═══════════════ -->
+  <section id="d2">
+    <div class="card">
+      <div class="sec-head"><span class="sec-no">03</span><h2>决策二：截断的题算不算进分母</h2></div>
+      <p class="lead">结论先行：<b>这个问题在当前题集上是「零影响的守门条款」——formal/2 七模型 378 次调用一次截断都没有，两种口径算出来同分</b>。但它决定的是规则语义，下一轮换卷子或调预算就会立刻生效，所以现在要定死。</p>
+
+      <h3>什么是截断</h3>
+      <p>每道题给模型的输出设了字数预算（maxTokens，白话：答题纸的行数上限）。模型写到上限被硬切断、答案不完整，判分器记为「max-tokens 截断」。formal/2 的预算分档：coding 与 orchestration 8192、tools 与 long_context 2048、哨兵 1024。</p>
+      <p>问题来了：一道被截断的题，算「做错」（计入分母）还是「没做完」（不计入分母）？这就是「口径」——计分规则的约定。</p>
+      <span class="ev"><b>证据：</b><code>docs/13 §1</code>（maxTokens 分档）· <code>plugin-mroute/lib/tool-eval-run.mjs</code>（成本闸设计）</span>
+
+      <h3>三种口径</h3>
+      <div class="tblwrap"><table class="tbl">
+        <thead><tr><th>口径</th><th>规则</th><th>白话</th><th>特点</th></tr></thead>
+        <tbody>
+          <tr><td>raw（截断算失败）</td><td>截断题计入分母、按错题算</td><td>「写不完也是没本事」</td><td>最保守；分数里混入「预算不足」的惩罚</td></tr>
+          <tr class="hl"><td>graded（现行）</td><td>截断题标记无效、不进分母；分数只反映有效作答</td><td>「没做完的不算，只算写完的」</td><td>现行实现；分母=有效样本，另在报告里数截断次数</td></tr>
+          <tr><td>独立桶（截断单列）</td><td>截断题单独一栏，不混进失败、也不参与评级</td><td>「没做完的单独点名」</td><td>信息最全；报告格式更复杂，评级不变</td></tr>
+        </tbody>
+      </table></div>
+      <span class="ev"><b>证据：</b><code>docs/12 §6.2</code>（待裁决原文与现行设计）· <code>lib/eval/score.mjs</code> 纪律 1（只聚合 graded 样本）</span>
+
+      <h3>真实案例：同一模型，两种口径，一档之差</h3>
+      <p>上一轮卷子（formal/1）预算给得小（coding 1024、orchestration 512）。deepseek-v4-pro 判分全对，但 <b>3 道题写到预算上限被切断</b>（coding-2、coding-10 写满 1024；orchestration-2 写满 512）。两种口径算出的结论：</p>
+      <div class="tblwrap"><table class="tbl">
+        <thead><tr><th>口径</th><th>算式</th><th>正确率</th><th>下界</th><th>总体评级</th></tr></thead>
+        <tbody>
+          <tr class="hl"><td>graded（现行）</td><td class="num">33 道有效题全对</td><td class="num">1.0000</td><td class="num">0.8957</td><td>excellent</td></tr>
+          <tr><td>raw（截断算错）</td><td class="num">33 对 / 36 总</td><td class="num">0.9167</td><td class="num">0.7817</td><td>good（掉一档）</td></tr>
+        </tbody>
+      </table></div>
+      <p>而 formal/2 把这两个维度的预算提到 8192 后，<b>同一套能力、0 截断、52/52 满分</b>——两种口径完全同分。这说明：口径之差只在「预算不够」时显现，而它记录的其实是预算问题，不是能力问题。</p>
+      <span class="ev"><b>证据：</b><code>docs/12 §2</code>（v4-pro 双口径数字）· <code>docs/13 §5.3</code>（8192 后截断消失）</span>
+
+      <h3>关键判断</h3>
+      <p>口径的重要性<b>取决于预算够不够</b>：预算够时（现在）口径几乎不影响任何结论；预算不够时，raw 口径会把「答题纸不够」误记成「能力不足」——按 raw 读 formal/1 会得出「v4-pro 不如 flash」的错误结论，而它其实是会做、只是当时纸不够写。反过来说，graded 口径也有自己的盲区：如果截断频繁而报告不显式披露，分数会悄悄「只算写完的题」，样本缩水无人察觉。所以 graded 必须搭配<b>强制披露</b>才完整——现在的报告每轮都打印截断计数（finish 行的 max-tokens=N），这条纪律要保住。</p>
+
+      <h3>三个选项与各自代价（点卡片切换）</h3>
+      <div class="pickbar" role="group" aria-label="决策二选项">
+        <button class="pick" type="button" data-k="a" aria-pressed="true">
+          <span class="pk">A</span><span class="pn">维持 graded + 披露</span><span class="ps">截断不进分母，报告强制列截断数</span>
+        </button>
+        <button class="pick" type="button" data-k="b" aria-pressed="false">
+          <span class="pk">B</span><span class="pn">改为 raw</span><span class="ps">截断算失败，计入分母</span>
+        </button>
+        <button class="pick" type="button" data-k="c" aria-pressed="false">
+          <span class="pk">C</span><span class="pn">独立桶</span><span class="ps">截断单列一栏，不参与评级</span>
+        </button>
+      </div>
+
+      <article class="panel active" data-k="a">
+        <h3>A · 维持 graded（截断不进分母）+ 强制披露</h3>
+        <div class="prow"><div class="k">默认行为</div><div class="v">分数只反映「写完的题」；每轮报告照常打印截断计数，截断非 0 时必须在结论文本里点名。</div></div>
+        <div class="prow"><div class="k">代价</div><div class="v">零改动（就是现状）；只需把「披露」从惯例升为硬性要求。</div></div>
+        <div class="prow"><div class="k">风险</div><div class="v">若披露纪律松懈，「分母缩水」无人察觉。对策：报告与摘要里的 max-tokens 计数保留为必填字段。</div></div>
+        <div class="prow"><div class="k">推荐度</div><div class="v">★★★★★</div></div>
+      </article>
+      <article class="panel" data-k="b">
+        <h3>B · 改为 raw（截断算失败）</h3>
+        <div class="prow"><div class="k">默认行为</div><div class="v">截断题进分母按错题算，分数变成「能力 × 预算达成率」的混合指标。</div></div>
+        <div class="prow"><div class="k">代价</div><div class="v">需要改判分口径（动已冻结的体系）；历史成绩与本口径不可直接比较。</div></div>
+        <div class="prow"><div class="k">风险</div><div class="v">把预算决策的失误记到模型头上。formal/1 的教训：raw 口径把「判分全对、3 题纸不够」的 v4-pro 从 excellent 压到 good——同一模型在预算充足时满分。若你的观点本来就是「预算内答不完 = 能力不足」，这个口径才成立（这是产品判断，不是技术判断）。</div></div>
+        <div class="prow"><div class="k">推荐度</div><div class="v">★★</div></div>
+      </article>
+      <article class="panel" data-k="c">
+        <h3>C · 独立桶（截断单列）</h3>
+        <div class="prow"><div class="k">默认行为</div><div class="v">截断题既不算错也不消失，单独一栏（类似现在 finish 行的 max-tokens 计数的强化版），评级仍按 graded 算。</div></div>
+        <div class="prow"><div class="k">代价</div><div class="v">报告格式加一栏；评级逻辑不动。将来若要做「预算压力测试」（刻意压低预算看谁先写不完），独立桶正好是现成的数据面。</div></div>
+        <div class="prow"><div class="k">风险</div><div class="v">低。唯一成本是展示复杂度；对评级零影响。</div></div>
+        <div class="prow"><div class="k">推荐度</div><div class="v">★★★★（A 的可选增强，将来做压力测试时一并上）</div></div>
+      </article>
+
+      <div id="d2-advice" class="advice">
+        <div class="at">建 议</div>
+        <div class="as">维持 graded 口径（截断不计入分母），并把「截断数必须披露」固化为报告硬性要求；独立桶留作将来「预算压力测试」的增强，raw 口径不采用。</div>
+        <div class="ar">一句理由：<b>截断是「答题纸不够」不是「不会做题」——把纸不够记成能力不足，会在预算给足的复测里自相矛盾（同一模型上一轮被 raw 压到 good、这一轮满分零截断）；而当前预算下截断为零，改口径毫无收益、只付历史不可比的代价。</b>将来若要专门考察「预算内能不能写完」，用独立桶 + 刻意压低预算的对照轮来做，不要污染能力分数。</div>
+      </div>
+      <span class="ev"><b>证据：</b><code>docs/13 §6.3/§6.8</code>（截断口径待裁决）· <code>docs/12 §6.2</code>（raw 口径的代价分析）</span>
+    </div>
+  </section>
+
+  <!-- ═══════════════ §4 决策三 ═══════════════ -->
+  <section id="d3">
+    <div class="card">
+      <div class="sec-head"><span class="sec-no">04</span><h2>决策三：要不要把题量扩到 ≥20 题/维</h2></div>
+      <p class="lead">结论先行：<b>这是三问里唯一「花钱」的决策——每加 7 题/维，单模型成本多一半，而它买到的是「置信度」不是「区分度」</b>。七个模型里五个满分并列的当下，缺的恰恰是区分度。</p>
+
+      <h3>现在为什么是 13 题/维</h3>
+      <p>13 不是随便选的，是被 Wilson 下界「逼」出来的最小值：想让单维评到 excellent，全对时的下界必须过 0.75 线。全对时下界 = n ÷ (n + 3.8416)，代入几个 n：</p>
+      <div class="tblwrap"><table class="tbl">
+        <thead><tr><th>题数/维 n</th><th>全对时的下界</th><th>过 0.75 的 excellent 线？</th><th>备注</th></tr></thead>
+        <tbody>
+          <tr><td class="num">6</td><td class="num">0.6097</td><td>否（good）</td><td>lite 时期的量级</td></tr>
+          <tr><td class="num">10</td><td class="num">0.7225</td><td>否（good）</td><td>formal/1 四个维度全是 good 的原因</td></tr>
+          <tr><td class="num">12</td><td class="num">0.7575</td><td>勉强过（缓冲仅 0.0075）</td><td>设计时按当时估算以为不过线</td></tr>
+          <tr class="hl"><td class="num">13</td><td class="num">0.7719</td><td>过（缓冲 0.022）</td><td><b>现行取值</b></td></tr>
+          <tr><td class="num">20</td><td class="num">0.8389</td><td>过</td><td>本文按 Wilson 公式计算</td></tr>
+          <tr><td class="num">26</td><td class="num">0.8713</td><td>过</td><td>本文按 Wilson 公式计算</td></tr>
+        </tbody>
+      </table></div>
+      <p class="small muted">历史小注：早期报告引用的「13/13 → 0.7655」「12/12 → 0.7423」是估算值，按判分器实际公式（z=1.96）为 0.7719 与 0.7575——两处均以代码实测为准（docs/13 §3 注）。对照：错 1 题时 12/13 → 0.6669，直接掉回 good，所以「一题决定档位」是 13 题/维的固有特性。</p>
+      <span class="ev"><b>证据：</b><code>docs/13 §3</code>（n=13 统计边界与估算勘误）· <code>docs/12 §3</code>（为什么单维出不了 excellent）</span>
+
+      <h3>数学直觉：加题量买的是什么</h3>
+      <p>下界公式在「全对」时化简为 n/(n+3.8416)——它永远小于 1，差值就是「小样本罚金」；n 越大罚金越薄。所以加题量买到的是<b>满分结论更可信</b>（0.7719 → 0.8389 → 0.8713，逐步逼近 1）。但它对<b>失分模型毫无帮助</b>：18 对 / 20 题（正确率 0.9）的下界只有约 <b>0.699</b>（本文按 Wilson 公式计算），仍不到 0.75，评级照样是 good。也就是说：</p>
+      <p class="note"><b>扩题量只抬高「满分模型」的置信下界，不会给失分模型翻盘。</b>真正缺区分度时，该问的是「题目难度够不够」，而不是「题目数量够不够」。</p>
+
+      <h3>关键结论：区分度 ≠ 置信度</h3>
+      <p>当前局面是「五个模型满分并列」。同难度再加 7 题/维，大概率这五个还是全对（它们目前一道不错），并列依旧——要分高下，手段是<b>加难度或换题型</b>（比如多文件代码、多轮工具、错误恢复类题目，这些正是登记在案的题面盲区），而不是把同一难度的卷子印厚。加题量解决的是「满分是真满分吗」的疑问，不解决「谁更强」的问题。</p>
+      <span class="ev"><b>证据：</b><code>docs/13 §9.5</code> 读表要点 1（区分度已耗尽）· <code>docs/13 §6.7</code>（题面代表性局限）</span>
+
+      <h3>代价清单</h3>
+      <div class="tblwrap"><table class="tbl">
+        <thead><tr><th>项</th><th>现行 13 题/维</th><th>扩到 20 题/维</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>单模型调用</td><td class="num">54</td><td class="num">82</td><td>80 判分 + 2 哨兵 + 1 道不调用的占位题（本文按 formal/2 题集结构推算）</td></tr>
+          <tr><td>日预算 300 次能跑几个模型</td><td class="num">5 个（270 次）</td><td class="num">3 个（246 次）</td><td>第 4 个要 328 次即超预算（本文推算）</td></tr>
+          <tr><td>单轮调用硬顶</td><td class="num">54 ≤ 80 ✓</td><td class="num">82 ＞ 80 ✗</td><td>单轮上限硬顶 80 次：82 题的卷子一次跑不完，也没有「从第 81 题继续」的入口——须先改代码抬高硬顶</td></tr>
+          <tr><td>与冻结存档的关系</td><td>已冻结，零成本</td><td>重新打开体系</td><td>2026-11-22 裁决「题目规模够了，体系存档」；扩量等于推翻该裁决</td></tr>
+        </tbody>
+      </table></div>
+      <span class="ev"><b>证据：</b><code>plugin-mroute/lib/tool-eval-run.mjs</code>（DAILY_CALL_BUDGET=300、max_calls 硬顶 80）· <code>docs/13 §9.6</code>（冻结声明）· <code>docs/13 §6.5</code>（扩量建议原文）</span>
+
+      <h3>三个选项与各自代价（点卡片切换）</h3>
+      <div class="pickbar" role="group" aria-label="决策三选项">
+        <button class="pick" type="button" data-k="a" aria-pressed="true">
+          <span class="pk">A</span><span class="pn">保持 13 题/维（现行）</span><span class="ps">冻结存档不动，出现真需求再改</span>
+        </button>
+        <button class="pick" type="button" data-k="b" aria-pressed="false">
+          <span class="pk">B</span><span class="pn">扩到 20 题/维</span><span class="ps">满分下界 0.7719 → 0.8389</span>
+        </button>
+        <button class="pick" type="button" data-k="c" aria-pressed="false">
+          <span class="pk">C</span><span class="pn">扩到 26 题/维</span><span class="ps">满分下界 0.8713，成本再上一台阶</span>
+        </button>
+      </div>
+
+      <article class="panel active" data-k="a">
+        <h3>A · 保持 13 题/维（冻结不动）</h3>
+        <div class="prow"><div class="k">默认行为</div><div class="v">体系继续冻结；新模型加入时用同一套卷子（54 次/模型）跑，与七模型终态直接可比。</div></div>
+        <div class="prow"><div class="k">代价</div><div class="v">单维评级维持「一题决定档位」的敏感特性；满分并列的局面靠「看失分题型」来读，而不是靠分数。</div></div>
+        <div class="prow"><div class="k">收益</div><div class="v">零成本、零迁移；与 2026-11-22「题目规模够了」的已有裁决一致。</div></div>
+        <div class="prow"><div class="k">推荐度</div><div class="v">★★★★★</div></div>
+      </article>
+      <article class="panel" data-k="b">
+        <h3>B · 扩到 20 题/维</h3>
+        <div class="prow"><div class="k">默认行为</div><div class="v">每维加 7 题。满分模型的单维下界从 0.7719 升到 0.8389；错 1 题的下界也会略升，但 18/20 仍只有约 0.699（good）。</div></div>
+        <div class="prow"><div class="k">代价</div><div class="v">单模型 54 → 82 次（+52%）；日预算 300 从能跑 5 个模型缩到 3 个；82 ＞ 80 的单轮硬顶要先改代码；题集冻结被推翻；历史成绩与新卷子不可直接比较（须重跑全部想比较的模型）。</div></div>
+        <div class="prow"><div class="k">收益</div><div class="v">只有「满分更可信」这一项。若新题难度与旧题相同，五个满分模型大概率继续并列——区分度问题原样保留。</div></div>
+        <div class="prow"><div class="k">推荐度</div><div class="v">★★</div></div>
+      </article>
+      <article class="panel" data-k="c">
+        <h3>C · 扩到 26 题/维</h3>
+        <div class="prow"><div class="k">默认行为</div><div class="v">满分下界 0.8713；单模型约 106 次调用（24 判分 + 2 哨兵，本文按题集结构推算），预算内一次只能跑 2 个模型。</div></div>
+        <div class="prow"><div class="k">代价</div><div class="v">B 的全部代价翻倍，另加：26 题卷子的「重跑全部七模型」恢复可比性的总成本约 740+ 次（本文推算），需多日分批完成。</div></div>
+        <div class="prow"><div class="k">收益</div><div class="v">下界逼近 0.87，接近「总体 52 题档」的置信水平（.9312）；但对区分度仍然没有贡献。</div></div>
+        <div class="prow"><div class="k">推荐度</div><div class="v">★</div></div>
+      </article>
+
+      <div id="d3-advice" class="advice">
+        <div class="at">建 议</div>
+        <div class="as">保持 13 题/维不扩（与 2026-11-22 冻结裁决一致）；等出现「必须给满分模型分高下」的真实需求时，先加难度/题型，确要加量再连同单轮硬顶（80 次）与日预算一起改。</div>
+        <div class="ar">一句理由：<b>并列第一的解法是出更难的题，不是把同一张卷子印厚——加题量只抬高满分者的置信下界（0.7719→0.8389），失分者照样失分（18/20 仍只有约 0.699）；而现在多付的一半成本（54→82 次/模型、预算内模型数 5→3、还要先改代码抬硬顶）买不到区分度。</b>若真到要分高下那天，正确顺序是：先出更难的题做「区分轮」，量不够再叠加加题量。</div>
+      </div>
+      <span class="ev"><b>证据：</b><code>docs/13 §9.6</code>（冻结裁决）· <code>docs/13 §6.5</code>（单题决定档位）· <code>docs/13 §9.5</code> 读表要点 1</span>
+    </div>
+  </section>
+
+  <!-- ═══════════════ §5 三问关系 ═══════════════ -->
+  <section id="relmap">
+    <div class="card">
+      <div class="sec-head"><span class="sec-no">05</span><h2>三问之间的关系：一条流水线</h2></div>
+      <p class="lead">三个决策不是三张独立的投票卡，而是同一条数据流水线的三层：<b>口径决定分数的分母 → 分数决定建议的触发 → 题量决定分数的可信度与区分度</b>。下游怎么用，取决于上游怎么算。</p>
+
+      <figure class="figure">
+        <div class="svgbox">
+        <svg viewBox="0 0 920 400" role="img" aria-label="三问关系图：口径与题量共同决定分数，分数决定建议，建议经人工采纳才影响渠道排序" font-size="13">
+          <!-- 连线层 -->
+          <g stroke-width="2.2" fill="none">
+            <path d="M 205 130 L 300 130" stroke="var(--brand)"/>
+            <path d="M 545 130 L 640 130" stroke="var(--brand)"/>
+            <path d="M 785 175 L 785 240" stroke="var(--brand)" stroke-dasharray="6 5"/>
+            <path d="M 115 200 L 115 255 Q 115 275 135 275 L 300 275" stroke="var(--warn)"/>
+            <path d="M 545 275 L 640 275" stroke="var(--warn)" stroke-dasharray="6 5"/>
+          </g>
+          <!-- 箭头（手画三角） -->
+          <g fill="var(--brand)">
+            <polygon points="300,130 288,124 288,136"/>
+            <polygon points="640,130 628,124 628,136"/>
+            <polygon points="785,240 779,228 791,228"/>
+          </g>
+          <g fill="var(--warn)">
+            <polygon points="300,275 288,269 288,281"/>
+            <polygon points="640,275 628,269 628,281"/>
+          </g>
+          <!-- 节点 -->
+          <g>
+            <rect x="20" y="85" width="185" height="90" rx="14" fill="var(--soft)" stroke="var(--line2)" stroke-width="1.6"/>
+            <text x="112" y="112" text-anchor="middle" fill="var(--ink)" font-weight="700" font-size="14.5">口径（决策二）</text>
+            <text x="112" y="133" text-anchor="middle" fill="var(--ink2)">截断算不算失败</text>
+            <text x="112" y="152" text-anchor="middle" fill="var(--muted)" font-size="11.5">决定分数的分母</text>
+
+            <rect x="300" y="85" width="245" height="90" rx="14" fill="var(--soft)" stroke="var(--line2)" stroke-width="1.6"/>
+            <text x="422" y="112" text-anchor="middle" fill="var(--ink)" font-weight="700" font-size="14.5">分数</text>
+            <text x="422" y="133" text-anchor="middle" fill="var(--ink2)">正确率 p + Wilson 下界</text>
+            <text x="422" y="152" text-anchor="middle" fill="var(--muted)" font-size="11.5">分母与题数 n 都在这里生效</text>
+
+            <rect x="640" y="85" width="190" height="90" rx="14" fill="var(--soft)" stroke="var(--line2)" stroke-width="1.6"/>
+            <text x="735" y="112" text-anchor="middle" fill="var(--ink)" font-weight="700" font-size="14.5">建议（决策一）</text>
+            <text x="735" y="133" text-anchor="middle" fill="var(--ink2)">下界 ≥ 0.75 才触发</text>
+            <text x="735" y="152" text-anchor="middle" fill="var(--muted)" font-size="11.5">tier 升档 + 加分</text>
+
+            <rect x="20" y="200" width="185" height="90" rx="14" fill="var(--soft)" stroke="var(--line2)" stroke-width="1.6"/>
+            <text x="112" y="227" text-anchor="middle" fill="var(--ink)" font-weight="700" font-size="14.5">题量（决策三）</text>
+            <text x="112" y="248" text-anchor="middle" fill="var(--ink2)">每维 13 / 20 / 26 题</text>
+            <text x="112" y="267" text-anchor="middle" fill="var(--muted)" font-size="11.5">决定下界与区分度</text>
+
+            <rect x="640" y="240" width="190" height="90" rx="14" fill="var(--card)" stroke="var(--ok-line)" stroke-width="2"/>
+            <text x="735" y="267" text-anchor="middle" fill="var(--ink)" font-weight="700" font-size="14.5">渠道排序</text>
+            <text x="735" y="288" text-anchor="middle" fill="var(--ink2)">tier / priority</text>
+            <text x="735" y="307" text-anchor="middle" fill="var(--muted)" font-size="11.5">唯一通路：人工确认采纳</text>
+
+            <rect x="300" y="240" width="245" height="90" rx="14" fill="var(--bg)" stroke="var(--line)" stroke-width="1.6"/>
+            <text x="422" y="267" text-anchor="middle" fill="var(--ink)" font-weight="700" font-size="14.5">区分度</text>
+            <text x="422" y="288" text-anchor="middle" fill="var(--ink2)">满分并列 vs 分出高下</text>
+            <text x="422" y="307" text-anchor="middle" fill="var(--muted)" font-size="11.5">题量只买置信度，难度才买区分度</text>
+          </g>
+          <!-- 连线标签 -->
+          <g fill="var(--muted)" font-size="11.5">
+            <text x="252" y="122" text-anchor="middle">分母</text>
+            <text x="592" y="122" text-anchor="middle">门槛</text>
+            <text x="818" y="212" text-anchor="middle">人工</text>
+            <text x="205" y="248" text-anchor="middle">下界 n</text>
+            <text x="592" y="267" text-anchor="middle">影响</text>
+          </g>
+        </svg>
+        </div>
+        <figcaption>实线 = 直接决定；虚线 = 弱影响 / 有条件生效。右下的「渠道排序」是唯一真正影响派遣顺序的落点，而它只认「人工确认采纳」这一条路。</figcaption>
+      </figure>
+
+      <h3>拍板顺序建议</h3>
+      <p>既然是流水线，<b>建议按「二 → 三 → 一」从底层往上游拍</b>：先定口径（分母语义，分数的地基）；再定题量（分数的可信度与区分度）；最后定建议怎么用（分数的消费方式）。倒过来拍，上游一改下游全要返工——例如先拍「采纳建议」再改口径，等于先签了合同再改验收标准。三项也可以一次全定：本页三问的建议组合（graded+披露 / 保持 13 / 暂不采纳）互相之间没有任何依赖冲突，可以作为一个整体裁决落地。</p>
+      <span class="ev"><b>本图依据：</b><code>lib/eval/score.mjs</code>（口径→分数→建议的代码路径）· <code>docs/10 §2</code>（覆盖链与写回入口）</span>
+    </div>
+  </section>
+
+  <!-- ═══════════════ §6 术语表 ═══════════════ -->
+  <section id="glossary">
+    <div class="card">
+      <div class="sec-head"><span class="sec-no">06</span><h2>术语表（按首现顺序）</h2></div>
+      <p class="lead">给不写代码的读者：每条一句白话，右侧给严格出处。</p>
+      <div class="tblwrap"><table class="tbl">
+        <thead><tr><th>术语</th><th>白话解释</th><th>出处</th></tr></thead>
+        <tbody>
+          <tr><td>维度（dimension）</td><td>能力的一个侧面：写代码、调工具、读长文、排计划、看图、常识问答，共六个</td><td><code>docs/10 §5</code></td></tr>
+          <tr><td>判分题 / graded</td><td>能「对答案」的题；作答完整且进入分数统计</td><td><code>docs/13 §1</code></td></tr>
+          <tr><td>哨兵（sentinel）</td><td>送分题，唯一目的是验证判卷人（判分器）没坏；答错则整轮成绩作废、不写入任何分数</td><td><code>docs/10 §6</code></td></tr>
+          <tr><td>vision 恒 null</td><td>看图题永远不评：测试通道把图转成文字占位，「答对」不等于「看见」，宁缺毋假</td><td><code>docs/10 §5</code></td></tr>
+          <tr><td>composite（总分）</td><td>四个计分维度正确率的算术平均</td><td><code>lib/eval/score.mjs</code></td></tr>
+          <tr><td>Wilson 95% 下界（wilson_lb）</td><td>「考虑到只考了 n 题，真实水平至少有多高」的保守估计；样本越少被压得越低</td><td><code>lib/eval/score.mjs</code></td></tr>
+          <tr><td>取档 / 评级</td><td>excellent（下界≥0.75 且正确率≥0.92）、good（下界≥0.55）、fair（正确率≥0.30）、none、无数据（不足 6 题）</td><td><code>lib/eval/score.mjs</code> suggestRating</td></tr>
+          <tr><td>截断（max-tokens）</td><td>模型写到单题输出预算上限被硬切断，答案不完整；不是答错</td><td><code>docs/12 §1</code></td></tr>
+          <tr><td>口径（raw / graded / 独立桶）</td><td>截断题怎么记：算错 / 不进分母 / 单列一栏——决策二的主题</td><td><code>docs/12 §6.2</code></td></tr>
+          <tr><td>tier（档位）</td><td>渠道的能力档标签：bulk（经济舱）→ domestic_sota（国内旗舰）→ overseas_sota（海外旗舰）</td><td><code>docs/10 §6</code></td></tr>
+          <tr><td>priority（优先级）</td><td>同档内的排序加分，数值越大越靠前；目前全部由人工维护</td><td><code>AGENTS.md §7</code></td></tr>
+          <tr><td>suggest / suggest.tier</td><td>评测写进 model_eval 的建议值：档位升一级 + 优先级加 0~10 分；只展示不生效——决策一的主题</td><td><code>lib/eval/score.mjs</code></td></tr>
+          <tr><td>provisional（临时结论）</td><td>有效样本不足 12 道时的标记：只允许建议加分、不允许建议升档</td><td><code>docs/10 §6</code></td></tr>
+          <tr><td>advisory-only（只参考不强制）</td><td>mroute 全部输出的红线：是提醒不是命令；阻断类能力必须显式开启且默认关闭</td><td><code>AGENTS.md §4</code></td></tr>
+          <tr><td>渠道（channel）</td><td>一个可调用模型的接入点（含付费方式与档位）；评测按「统一模型名」跨渠道去重，同一模型只测一次</td><td><code>docs/10 §2</code></td></tr>
+          <tr><td>effort（思考等级）</td><td>模型动笔前「想多深」的档位；评测统一钉 high 保可比，实测 max 无正确率收益只更贵</td><td><code>docs/14 §0</code></td></tr>
+          <tr><td>日预算 / 单轮硬顶</td><td>成本闸：每天最多 300 次调用、单次工具调用最多 80 次（后者正是 20 题/维方案的坑）</td><td><code>plugin-mroute/lib/tool-eval-run.mjs</code></td></tr>
+        </tbody>
+      </table></div>
+      <p class="small muted">标注「本文按 Wilson 公式计算 / 推算」的数字（0.8389、0.8713、约 0.699、82 次/模型、246/328 次）为本页按同一公式与题集结构推得，公式见 §1；其余数字均直接取自证据文件。</p>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><b>事实截至 2026-12-09</b>；评测数字截至 2026-11-22（formal/2 七模型终态，体系已冻结存档）。渠道排序快照类信息随额度实时变化，以工具输出为准。</p>
+    <p><b>证据文件</b>：<code>docs/13-model-eval-report-formal2.md</code>（七模型数字、suggest、冻结声明）· <code>docs/12-model-eval-report.md</code>（formal/1 截断案例）· <code>docs/10-m5-eval-plan.md</code>（评测设计）· <code>docs/14-effort-ab.md</code>（思考等级 A/B）· <code>plugin-mroute/lib/eval/score.mjs</code> · <code>plugin-mroute/lib/tool-eval-run.mjs</code> · <code>AGENTS.md §4/§7</code></p>
+    <p><b>文档状态：待用户裁决。</b>本页是决策支持材料——三问各给「选项 + 代价 + 建议」，不构成已执行的变更；三个决策最终由项目负责人拍板。本页不修改任何代码、配置或文档。</p>
+    <p>单文件、自包含、零外部依赖，可离线双击打开；深浅色主题默认跟随系统。要在 DSH 侧栏获得完整交互（切换色调 / 复制路径 / 选项卡片），请打开设置里的 Coding Tools 或用系统浏览器打开本文件。</p>
+  </div>
+</footer>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+  var root = document.documentElement;
+  var THEME_KEY = 'html-explainer-theme';
+  var MODES = ['auto', 'light', 'dark'];
+  var LABEL = { auto: '🌗 自动', light: '☀️ 浅色', dark: '🌙 深色' };
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+
+  function readTheme() {
+    try {
+      var v = localStorage.getItem(THEME_KEY);
+      return MODES.indexOf(v) >= 0 ? v : 'auto';
+    } catch (e) { return 'auto'; }
+  }
+  function writeTheme(v) {
+    try { localStorage.setItem(THEME_KEY, v); } catch (e) { /* 沙箱里写不了，忽略 */ }
+  }
+  function applyTheme(mode) {
+    if (mode === 'auto') root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', mode);
+    var btn = document.getElementById('theme-toggle');
+    if (btn) {
+      btn.textContent = LABEL[mode];
+      btn.setAttribute('aria-pressed', mode === 'dark' ? 'true' : 'false');
+      btn.setAttribute('title', '当前：' + mode + '（点按切换 自动 → 浅色 → 深色）');
+    }
+  }
+
+  function toast(msg) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1900);
+  }
+
+  function showPathFallback(p) {
+    var host = document.querySelector('.topbar .inner');
+    if (!host) return;
+    var el = document.getElementById('path-fallback');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'path-fallback';
+      el.className = 'path-fallback';
+      el.innerHTML = '<span>本页路径：</span><code></code>';
+      host.appendChild(el);
+    }
+    el.querySelector('code').textContent = p;
+    var code = el.querySelector('code');
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(code);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (e) { /* 选区失败不影响可读性 */ }
+  }
+
+  function pagePath() {
+    var declared = document.body.getAttribute('data-page-path') || '';
+    if (location.protocol === 'file:') {
+      try {
+        var p = decodeURIComponent(location.pathname);
+        if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+        p = p.replace(/\//g, '\\');
+        if (p) return p;
+      } catch (e) { /* 落回声明值 */ }
+    }
+    return declared;
+  }
+
+  function fallbackCopy(text, done) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      done(ok);
+    } catch (e) { done(false); }
+  }
+
+  function copyText(text, done) {
+    if (!text) { done(false); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { fallbackCopy(text, done); });
+      return;
+    }
+    fallbackCopy(text, done);
+  }
+
+  /* ---- 主题 ---- */
+  var current = readTheme();
+  applyTheme(current);
+  var themeBtn = document.getElementById('theme-toggle');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      current = MODES[(MODES.indexOf(current) + 1) % MODES.length];
+      applyTheme(current);
+      writeTheme(current);
+      toast('色调：' + { auto: '跟随系统', light: '浅色', dark: '深色' }[current]);
+    });
+  }
+
+  /* ---- 复制路径 ---- */
+  var copyBtn = document.getElementById('copy-path');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', function () {
+      var p = pagePath();
+      copyText(p, function (ok) {
+        if (ok) toast('已复制：' + p);
+        else { showPathFallback(p); toast('复制失败（浏览器权限限制），路径已显示，可手动选中复制'); }
+      });
+    });
+  }
+
+  /* ---- 展开 / 收起 ---- */
+  var expandBtn = document.getElementById('expand-btn');
+  var allOpen = false;
+  if (expandBtn) {
+    expandBtn.addEventListener('click', function () {
+      allOpen = !allOpen;
+      var items = document.querySelectorAll('details');
+      for (var i = 0; i < items.length; i++) items[i].open = allOpen;
+      expandBtn.textContent = allOpen ? '收起全部' : '展开全部';
+    });
+  }
+
+  /* ---- 打印：先展开再打印 ---- */
+  var printBtn = document.getElementById('print-btn');
+  if (printBtn) {
+    printBtn.addEventListener('click', function () {
+      var items = document.querySelectorAll('details');
+      for (var i = 0; i < items.length; i++) items[i].open = true;
+      window.print();
+    });
+  }
+
+  /* ---- 卡片选择（支持多个独立 pickbar：面板范围限定在本 section 内） ---- */
+  var bars = document.querySelectorAll('.pickbar');
+  for (var bi = 0; bi < bars.length; bi++) {
+    (function (bar) {
+      var scope = (bar.closest && bar.closest('section')) || document;
+      var picks = bar.querySelectorAll('.pick');
+      var panels = scope.querySelectorAll('.panel');
+      bar.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('.pick') : null;
+        if (!btn || !bar.contains(btn)) return;
+        var k = btn.getAttribute('data-k');
+        for (var i = 0; i < picks.length; i++) picks[i].setAttribute('aria-pressed', picks[i] === btn ? 'true' : 'false');
+        for (var j = 0; j < panels.length; j++) panels[j].classList.toggle('active', panels[j].getAttribute('data-k') === k);
+      });
+    })(bars[bi]);
+  }
+})();
+</script>
+</body>
+</html>

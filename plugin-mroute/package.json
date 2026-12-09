@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-plugin-mroute",
-  "version": "0.16.0-m4.16",
+  "version": "0.17.0-m4.17",
   "private": true,
   "description": "Model route advisor for DeepSeek Harness: finance-first channel ranking (monthly > voucher > prepaid) queried via model_route_query before dispatching subagents.",
   "type": "module",
