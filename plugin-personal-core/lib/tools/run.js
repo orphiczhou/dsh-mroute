@@ -10,8 +10,7 @@
 import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { line, nowIso, randomName, errorMessage } from '../format.js'
-
-const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/
+import { startChild, validateDispatchArgs, DispatchError } from './dispatch.js'
 
 /** 中文错误转译：可辨识的宿主错误码给可操作建议，否则原样透传。 */
 function friendlySubagentError(error, action) {
@@ -149,6 +148,12 @@ export function createRunTool({ ctx, config, projects }) {
         project: { type: 'string', description: '项目 id 或路径（缺省=激活项目）' },
         task: { type: 'string', description: '任务描述（自包含：做什么、验收标准）' },
         name: { type: 'string', description: '子会话名（可选，1-32 位小写字母/数字/连字符，字母开头，不能是 lead）' },
+        description: { type: 'string', description: '子会话短标签（可选，≤200 字符）' },
+        provider: { type: 'string', description: '模型 provider（可选；与 model 成对；不传继承父会话）' },
+        model: { type: 'string', description: '模型 id（可选；与 provider 成对；不传继承父会话）' },
+        reasoning_effort: { type: 'string', description: '思考等级 off|low|high|max（可选；仅指定模型时生效）' },
+        cwd: { type: 'string', description: '工作目录（可选，缺省=项目路径；须存在且在允许根内）' },
+        output_schema: { type: 'object', description: '可选 JSON schema，根必须是 object' },
       },
       required: ['task'],
     },
@@ -169,15 +174,8 @@ export function createRunTool({ ctx, config, projects }) {
       }
       const task = typeof args?.task === 'string' ? args.task.trim() : ''
       if (task === '') throw new Error('task 不能为空')
-      let name
-      if (typeof args?.name === 'string' && args.name !== '') {
-        if (!NAME_RE.test(args.name) || args.name === 'lead') {
-          throw new Error(`name 非法：${args.name}（须 1-32 位小写字母/数字/连字符，字母开头，且不能是 lead）`)
-        }
-        name = args.name
-      } else {
-        name = randomName()
-      }
+      // 与 assistant_dispatch 共用参数校验；applyDefaults=false 保留“不传继承父路由”的旧行为。
+      const spec = validateDispatchArgs({ ...args, prompt: task })
       const prompt = [
         `你是项目「${project.title}」的执行子会话，不是参谋长本人。`,
         `项目路径：${project.path}`,
@@ -190,30 +188,37 @@ export function createRunTool({ ctx, config, projects }) {
         '2. 完成后用一段话汇报：做了什么、证据（文件路径/命令输出）、剩余风险。',
         '3. 需要用户决策的，明确列出选项与代价，不要擅自做不可逆操作。',
       ].join('\n')
-      let activation
+      let result
       try {
-        activation = await subagents.startActivation({
-          provider: 'spawn',
-          label: `project:${project.title}`,
-          name,
-          prompt: [{ type: 'text', text: prompt }],
-          parent: agent,
-          signal: exec?.signal,
-          delivery: 'parent',
-          cwd: project.path,
+        result = await startChild({
+          ctx,
+          config,
+          projects,
+          exec,
+          spec,
+          prompt,
+          label: spec.description || `project:${project.title}`,
+          name: spec.name || randomName(),
+          applyDefaults: false,
+          fallbackCwd: project.path,
+          extraRoots: [project.path],
         })
       } catch (error) {
+        if (error instanceof DispatchError) throw error
         throw new Error(friendlySubagentError(error, 'run'))
       }
-      // result 是 Promise：不 await（等它会把工具挂到任务结束）；只挂 catch 防未处理拒绝。
-      void activation.result?.catch?.(() => {})
+      const activation = result.activation
       projects.update(project.id, {
         last_session_id: activation.childId,
         last_child_name: activation.name,
         last_run_at: nowIso(),
       })
+      const routeLine = result.route
+        ? `模型路由：${result.route.provider}/${result.route.model}（effort=${result.route.effort}）`
+        : ''
       return line(
         `已派发到项目「${project.title}」子会话 ${activation.name}（${activation.childId}）`,
+        routeLine,
         '完成通知会自动回到本会话；可用 assistant_continue 续聊。',
       )
     },

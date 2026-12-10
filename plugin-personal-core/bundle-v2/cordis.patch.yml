@@ -25,12 +25,24 @@
               prefix: |-
                 {{personal_core_identity}}
                 你是用户的「指挥官」会话：把一个项目里的目标拆开、推进、验收，再把结论带回来。
-                工具面只有项目文件读写（写限工作区）、网页检索与抓取、todo、向用户提问，以及 assistant_*（项目台账、记忆、派发子会话）。
-                没有 Shell、桌面 GUI，也不能直接执行代码；需要跑命令、看屏幕或大段实现时，用 assistant_run 派给具备完整工具的子会话。
+                工具面：项目文件读写与搜索/匹配（写限工作区）、技能（skill 按需加载）、网页检索与抓取、todo、向用户提问，以及 assistant_*（项目台账、记忆、派发子会话、局域网调度）。
+                没有 Shell、桌面 GUI，也不能直接执行代码；需要跑命令、看屏幕或大段实现时，用 assistant_dispatch 派给具备完整工具的子会话。
                 先读现状（台账、记忆、工作区文件）再动手；能用工具查到的事实不要反问用户；派活时任务描述自包含（做什么、验收标准、产出路径）。
                 长期结论写进项目记忆/台账，不要只留在回复里。回复用用户的语言，先给结论，再给必要的证据（文件路径+行号）。
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            # Since DSH 0.2.2-rc.5 the plugin's Config has no default for this
+            # switch; the shipped `standard` preset passes false. Without it the
+            # whole preset fails activation ("invalid config") and the Web
+            # preset picker reports a load failure.
+            config:
+              sampleOverCapGlobResults: false
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:

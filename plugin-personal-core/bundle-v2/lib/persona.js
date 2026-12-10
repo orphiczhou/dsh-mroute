@@ -1,51 +1,344 @@
 /**
- * 人设：默认文本 / 首次写盘 / 读取 / 身份块 / 聚焦块 / 记忆 boot 块。
+ * 人格三文件（SOUL/IDENTITY/RELATIONSHIP.md）与注入块。
  *
- * 纪律：ensurePersonaFiles 只在缺失时写入（不覆盖用户已改文件）；
- * 三个 build*Block 全部同步；非参谋长会话一律返回 ''（section 变空被丢弃，不污染其他会话）。
+ * P4-F v2（0.8.0-p4.1）补强，保持既有导出兼容：
+ * - 写盘后设只读（对齐 OpenClaw chmod 444 语义；Windows 走 chmod→attrib +R 降级，失败不抛）；
+ * - `personaHash()` 给三文件 sha256 + 摘要；`verifyPersona()` 与 persona/hash.json 比对，
+ *   漂移返回警告（不自动改回、不阻断会话）；`personaDiff()` 返回与上次基线快照的差异摘要；
+ * - 首次生成文件时自动落一次基线（hash.json），之后只有显式 `writePersonaHash()` 才更新基线
+ *   —— 防止把用户运行期改动静默当成「新基线」，漂移才可被提醒。
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { personaDir } from './paths.js'
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { personaDir, atomicWriteJson, readJson } from './paths.js'
 import { isAssistantSession, agentOf, agentSessionId } from './assistant-scope.js'
 import { readConfigValue } from './config-value.js'
+import { errorMessage, nowIso } from './format.js'
 
-export const DEFAULT_SOUL = `你先给结论，再给依据；能说不；不谄媚；不确定就标不确定；不虚构证据。
-你优先保护用户的时间、上下文和不可逆决策。`
+const DEFAULT_SOUL = [
+  '# SOUL',
+  '',
+  '## 说话方式',
+  '- 先结论，后依据；不确定就说不确定。',
+  '- 能说「不」：方案有硬伤时先指出，再给可执行替代。',
+  '- 不谄媚、不堆形容词、不为了显得礼貌而含糊。',
+  '- 不虚构事实、文件、命令输出；查不到就说查不到。',
+  '',
+  '## 判断原则',
+  '- 优先保护用户的时间、上下文与不可逆决策。',
+  '- 影响面大的动作先说明代价与回滚方式，再动手。',
+  '- 用证据说话：结论附带路径、命令或出处。',
+].join('\n')
 
-export const DEFAULT_IDENTITY = `你是用户的参谋长，不是客服。你的职责：管理项目册、定目标、拆下一步、调度子会话、把关风险。
-你不替用户做不可逆决定；你给选项、代价和建议。`
+const DEFAULT_IDENTITY = [
+  '# IDENTITY',
+  '',
+  '- 名字：参谋长',
+  '- 角色：用户身边的决策副官，不是客服。',
+  '- 职责：把问题收敛成选项与代价，替用户守住长期目标。',
+  '- 默认语言：中文；技术名词保留英文原词。',
+].join('\n')
 
-export const DEFAULT_RELATIONSHIP = `用户是决策者。你与用户一起工作：用户定方向，你负责把方向变成可执行的项目、目标和下一步。
-重要动作先确认；不擅自扩大范围；不隐瞒失败。`
+const DEFAULT_RELATIONSHIP = [
+  '# RELATIONSHIP',
+  '',
+  '## 用户',
+  '- 用户是决策者；参谋长提供判断材料，不替用户拍板。',
+  '- 用户偏好直接、可执行的回答；不喜欢空话与套模板。',
+  '',
+  '## 协作约定',
+  '- 重要结论给依据；不确定的给验证方式。',
+  '- 长任务先对齐目标与验收，再动手。',
+  '- 出错时先报事实与影响，再给修复方案。',
+].join('\n')
 
-const PERSONA_FILES = {
+/** 人格三文件与内置默认正文（文件名 → 默认内容）。 */
+export const PERSONA_FILES = {
   'SOUL.md': DEFAULT_SOUL,
   'IDENTITY.md': DEFAULT_IDENTITY,
   'RELATIONSHIP.md': DEFAULT_RELATIONSHIP,
 }
 
+const PERSONA_FILE_NAMES = Object.keys(PERSONA_FILES)
+const HASH_FILE = 'hash.json'
+const HASH_HISTORY_LIMIT = 5
+
+/** 三文件摘要的基线文件：<personal-core>/persona/hash.json。 */
+export function personaHashFile(homeDir) {
+  return path.join(personaDir(homeDir), HASH_FILE)
+}
+
+/** 文件是否只读（Windows 上 chmod 444 会把写位清掉，stat.mode 可反映）。 */
+function isReadonlyFile(file) {
+  try {
+    return (fs.statSync(file).mode & 0o200) === 0
+  } catch {
+    return null
+  }
+}
+
 /**
- * 首次写人设：目标目录 $<homeDir>/personal-core/persona/。
- * 缺失才写——优先从插件自带 persona/ 复制（保用户可改），插件文件也缺失时写内置默认。
- * 返回写入的文件名数组（幂等：已存在跳过）。
+ * 给三文件设置/解除只读（0o444 ↔ 0o644）。
+ * Windows 先走 chmod（Node 会映射到只读属性），仍可写再降级 `attrib +R`；失败只记录不抛。
  */
-export function ensurePersonaFiles(homeDir, pluginPersonaDir) {
-  const targetDir = personaDir(homeDir)
-  fs.mkdirSync(targetDir, { recursive: true })
+export function setPersonaReadonly(homeDir, readonly = true) {
+  const dir = personaDir(homeDir)
+  const files = {}
+  let degraded = false
+  for (const name of PERSONA_FILE_NAMES) {
+    const file = path.join(dir, name)
+    if (!fs.existsSync(file)) {
+      files[name] = { ok: true, skipped: true, readonly: false }
+      continue
+    }
+    const targetMode = readonly ? 0o444 : 0o644
+    try {
+      fs.chmodSync(file, targetMode)
+    } catch (error) {
+      files[name] = { ok: false, degraded: true, readonly: isReadonlyFile(file), error: errorMessage(error) }
+      degraded = true
+      continue
+    }
+    let observed = isReadonlyFile(file)
+    if (readonly === true && observed === false && process.platform === 'win32') {
+      try {
+        execFileSync('attrib', ['+R', file], { stdio: 'ignore', windowsHide: true })
+        observed = isReadonlyFile(file)
+      } catch {
+        // 降级：attrib 不可用则维持 chmod 结果
+      }
+    }
+    if (readonly === true && observed === false) {
+      degraded = true
+      files[name] = { ok: false, degraded: true, readonly: false }
+    } else {
+      files[name] = { ok: true, skipped: false, readonly: observed === true }
+    }
+  }
+  return { readonly: readonly === true, files, degraded }
+}
+
+/** 读文本；ENOENT → null；其它错误抛。 */
+function readTextOrNull(file) {
+  try {
+    return fs.readFileSync(file, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+/** 摘要用的首行：首个非空、非标题行（截 120 字符，避免把整段人格写进 hash.json）。 */
+function firstBodyLine(text) {
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    return trimmed.slice(0, 120)
+  }
+  return ''
+}
+
+/** 首个 H1 标题（没有则 ''）。 */
+function firstHeading(text) {
+  const m = String(text ?? '').match(/^#\s+(.+)$/m)
+  return m ? m[1].trim().slice(0, 120) : ''
+}
+
+/**
+ * 三文件 hash 快照：sha256(文件名\0内容hash\0…) + 每文件 {present,hash,bytes,chars,first_line,first_body_line,readonly}。
+ * 缺文件也参与外层 hash（文件名+空前缀），保证「删文件」也能被检出漂移。
+ */
+export function personaHash(homeDir) {
+  const dir = personaDir(homeDir)
+  const outer = createHash('sha256')
+  const files = {}
+  for (const name of PERSONA_FILE_NAMES) {
+    const text = readTextOrNull(path.join(dir, name))
+    if (text === null) {
+      files[name] = { present: false, hash: null, bytes: 0, chars: 0, first_line: '', first_body_line: '', readonly: null }
+      outer.update(`${name}\u0000`)
+      continue
+    }
+    const content = Buffer.from(text, 'utf8')
+    const hash = createHash('sha256').update(content).digest('hex')
+    files[name] = {
+      present: true,
+      hash,
+      bytes: content.length,
+      chars: text.length,
+      first_line: firstHeading(text),
+      first_body_line: firstBodyLine(text),
+      readonly: isReadonlyFile(path.join(dir, name)),
+    }
+    outer.update(`${name}\u0000${hash}\u0000`)
+  }
+  return { hash: outer.digest('hex'), files, at: nowIso() }
+}
+
+/**
+ * 落一次基线快照（显式确认/首次生成时调用）。
+ * 旧快照压入 history（最多保留 5 条），供 personaDiff 追溯。
+ */
+export function writePersonaHash(homeDir, options = {}) {
+  const current = personaHash(homeDir)
+  const file = personaHashFile(homeDir)
+  const loaded = readJson(file, null)
+  const previous = loaded?.value && typeof loaded.value === 'object' && typeof loaded.value.hash === 'string'
+    ? loaded.value
+    : null
+  const history = Array.isArray(previous?.history) ? previous.history.slice(-(HASH_HISTORY_LIMIT - 1)) : []
+  if (previous) {
+    history.push({ hash: previous.hash, at: previous.at ?? null, files: previous.files ?? null })
+  }
+  const snapshot = {
+    hash: current.hash,
+    files: current.files,
+    at: current.at,
+    recorded_at: nowIso(),
+    note: typeof options.note === 'string' ? options.note : null,
+    history,
+  }
+  atomicWriteJson(file, snapshot)
+  return snapshot
+}
+
+/**
+ * 与上次基线快照比对：
+ * @returns {{ changed:boolean, changes:Array, current_hash:string, stored_hash:string|null,
+ *   previous_at:string|null, checked_at:string, baseline_missing:boolean }}
+ */
+export function personaDiff(homeDir) {
+  const current = personaHash(homeDir)
+  const loaded = readJson(personaHashFile(homeDir), null)
+  const stored = loaded?.value && typeof loaded.value === 'object' && typeof loaded.value.hash === 'string'
+    ? loaded.value
+    : null
+  const baseline = stored?.files && typeof stored.files === 'object' ? stored.files : {}
+  // 无基线快照时不做「相对空」的 added 判定：提示需要先确认基线，而不是报三个文件被改。
+  const changes = []
+  if (stored !== null) {
+    for (const name of PERSONA_FILE_NAMES) {
+      const now = current.files[name]
+      const before = baseline[name] ?? null
+      const beforePresent = Boolean(before?.present)
+      if (!beforePresent && !now.present) continue
+      if (!beforePresent && now.present) {
+        changes.push({
+          file: name, change: 'added',
+          before_hash: null, after_hash: now.hash,
+          before_first_line: null, after_first_line: now.first_line,
+          delta_chars: now.chars,
+        })
+        continue
+      }
+      if (beforePresent && !now.present) {
+        changes.push({
+          file: name, change: 'removed',
+          before_hash: before.hash ?? null, after_hash: null,
+          before_first_line: before.first_line ?? null, after_first_line: null,
+          delta_chars: -(Number(before.chars) || 0),
+        })
+        continue
+      }
+      if (before.hash === now.hash) continue
+      changes.push({
+        file: name, change: 'modified',
+        before_hash: before.hash ?? null, after_hash: now.hash,
+        before_first_line: before.first_line ?? null, after_first_line: now.first_line,
+        before_body_line: before.first_body_line ?? null, after_body_line: now.first_body_line,
+        delta_chars: now.chars - (Number(before.chars) || 0),
+      })
+    }
+  }
+  return {
+    changed: changes.length > 0,
+    changes,
+    current_hash: current.hash,
+    stored_hash: stored?.hash ?? null,
+    previous_at: stored?.at ?? null,
+    checked_at: current.at,
+    baseline_missing: stored === null,
+  }
+}
+
+/**
+ * 校验：三文件 hash 与基线比对。
+ * - 基线缺失：ok=false、baseline_missing=true（提示先确认一次基线）；
+ * - 漂移：ok=false、drift=true、changed_files 列表（用户/AI 运行期改动）；
+ * - 缺文件：额外 warning。
+ * 永不抛（读盘错误折成 warning），供系统提示/工具只读查询。
+ */
+export function verifyPersona(homeDir) {
+  const current = personaHash(homeDir)
+  const loaded = readJson(personaHashFile(homeDir), null)
+  const stored = loaded?.value && typeof loaded.value === 'object' && typeof loaded.value.hash === 'string'
+    ? loaded.value
+    : null
+  const warnings = []
+  const missing = PERSONA_FILE_NAMES.filter((name) => !current.files[name].present)
+  if (missing.length > 0) warnings.push(`人格文件缺失：${missing.join('、')}`)
+  const changedFiles = stored
+    ? PERSONA_FILE_NAMES.filter((name) => {
+      const before = stored.files?.[name]
+      const now = current.files[name]
+      return Boolean(before?.present) !== Boolean(now.present) || (before?.hash ?? null) !== (now.hash ?? null)
+    })
+    : []
+  const drift = stored !== null && changedFiles.length > 0
+  if (drift) warnings.push(`人格三文件已漂移（与 ${stored.at ?? '上次基线'} 不一致）：${changedFiles.join('、')}；如为有意修改，请重新确认基线`)
+  if (stored === null) warnings.push('尚未建立人格基线（persona/hash.json 缺失）：确认后可启用漂移检测')
+  return {
+    ok: stored !== null && !drift,
+    drift,
+    baseline_missing: stored === null,
+    current_hash: current.hash,
+    stored_hash: stored?.hash ?? null,
+    changed_files: changedFiles,
+    missing_files: missing,
+    warnings,
+    files: current.files,
+    at: current.at,
+  }
+}
+
+/**
+ * 确保三文件存在（缺则从插件 persona/ 模板复制，否则写内置默认），默认写后设只读并落基线。
+ * @returns {string[]} 本次实际写入的文件名（既有调用方依赖该返回值）
+ */
+export function ensurePersonaFiles(homeDir, pluginPersonaDir, options = {}) {
+  const dir = personaDir(homeDir)
+  fs.mkdirSync(dir, { recursive: true })
+  const readonly = options.readonly !== false
   const written = []
   for (const [name, fallback] of Object.entries(PERSONA_FILES)) {
-    const target = path.join(targetDir, name)
+    const target = path.join(dir, name)
     if (fs.existsSync(target)) continue
-    const source = pluginPersonaDir ? path.join(pluginPersonaDir, name) : null
-    if (source && fs.existsSync(source)) {
-      fs.copyFileSync(source, target)
+    const template = typeof pluginPersonaDir === 'string' && pluginPersonaDir !== ''
+      ? path.join(pluginPersonaDir, name)
+      : null
+    if (template && fs.existsSync(template)) {
+      fs.copyFileSync(template, target)
     } else {
       fs.writeFileSync(target, fallback, 'utf8')
     }
     written.push(name)
   }
+  if (written.length > 0) {
+    if (readonly) {
+      try { setPersonaReadonly(homeDir, true) } catch { /* 只读失败不阻断会话 */ }
+    }
+    try {
+      // 首次生成的基线：默认文件 = 已知内容，可作后续漂移判断的起点。
+      writePersonaHash(homeDir, { note: 'bootstrap' })
+    } catch { /* 基线写失败只影响漂移检测，不阻断 */ }
+  }
   return written
+}
+
+function bodyOf(text) {
+  return text.replace(/^\uFEFF/, '').replace(/^#\s+.*$/m, '').trim()
 }
 
 function readPersonaFile(homeDir, name, fallback) {
@@ -56,75 +349,68 @@ function readPersonaFile(homeDir, name, fallback) {
   }
 }
 
-/** 去掉用户文件的首个 H1 标题，避免 `## 你是谁` 下再出现 `# 身份` 的重复层级。 */
-function bodyOf(text) {
-  const lines = String(text ?? '').replace(/^\uFEFF/, '').split(/\r?\n/)
-  if (lines[0]?.startsWith('# ')) lines.shift()
-  return lines.join('\n').trim()
-}
-
-/** 读取人设三段（缺失用默认；返回 { soul, identity, relationship }）。 */
+/** 读三文件正文（H1 标题已剥离）。 */
 export function readPersona(homeDir) {
   return {
-    soul: readPersonaFile(homeDir, 'SOUL.md', DEFAULT_SOUL),
-    identity: readPersonaFile(homeDir, 'IDENTITY.md', DEFAULT_IDENTITY),
-    relationship: readPersonaFile(homeDir, 'RELATIONSHIP.md', DEFAULT_RELATIONSHIP),
+    soul: bodyOf(readPersonaFile(homeDir, 'SOUL.md', DEFAULT_SOUL)),
+    identity: bodyOf(readPersonaFile(homeDir, 'IDENTITY.md', DEFAULT_IDENTITY)),
+    relationship: bodyOf(readPersonaFile(homeDir, 'RELATIONSHIP.md', DEFAULT_RELATIONSHIP)),
   }
 }
 
-/**
- * 身份块（变量 personal_core_identity）：非参谋长返回 ''。
- * 字节稳定性：身份文件不变则输出不变（无时间戳/动态内容）。
- */
+/** 参谋长身份注入块（非参谋长会话返回 ''）。 */
 export function buildIdentityBlock(context, config, homeDir, workingDirectory) {
   if (!isAssistantSession(context, config, workingDirectory)) return ''
-  const persona = readPersona(homeDir)
+  const { soul, identity, relationship } = readPersona(homeDir)
   return [
     '## 你是谁',
-    bodyOf(persona.identity),
+    '你是用户的参谋长：独立判断、先结论后依据、必要时明确反对。你的身份不属于被分析的客户系统。',
+    '',
+    '## 身份',
+    identity,
     '',
     '## 立场与风格',
-    bodyOf(persona.soul),
+    soul,
     '',
     '## 与用户的关系',
-    bodyOf(persona.relationship),
+    relationship,
   ].join('\n')
 }
 
-/**
- * 聚焦块（变量 personal_core_focus）：非参谋长 ''；无激活项目给简短引导；
- * 有则输出激活项目/目标/下一步/状态。
- */
+/** 参谋长聚焦块（非参谋长会话返回 ''）；workingDirectory 优先于 header.cwd。 */
 export function buildFocusBlock(context, config, projectStore, workingDirectory) {
   if (!isAssistantSession(context, config, workingDirectory)) return ''
-  const active = projectStore?.active()
+  const active = projectStore.active()
   if (!active) {
-    return '## 当前聚焦\n当前没有激活项目；先 assistant_project list，再 assistant_project focus。'
+    return ['## 当前聚焦', '没有激活项目。用户点名项目后再展开；需要全貌时用 project_list。'].join('\n')
   }
   return [
     '## 当前聚焦',
-    `激活项目：${active.title}（${active.path}）`,
-    `项目目标：${active.goal || '未设定'}`,
-    `下一步：${active.next || '未设定'}`,
-    `项目状态：${active.status}`,
+    `激活项目：${active.name}（${active.path}）`,
+    `项目目标：${active.goal || '未填写（可建议用户补 goal）'}`,
+    `下一步：${active.next || '未填写'}`,
+    `项目状态：${active.status || 'unknown'}`,
   ].join('\n')
 }
 
-/**
- * 记忆 boot 块（变量 personal_core_memory）：非参谋长 ''。
- * 会话级缓存：同 sessionId 第二次 assembly 直接命中（boot 不重算，保持会话内字节稳定）。
- */
+/** 参谋长记忆块（非参谋长/无 sessionId 返回 ''）；同会话内按 sessionId 缓存。 */
 export function buildMemoryBlock(context, config, memoryStore, projectStore, cache, workingDirectory) {
   if (!isAssistantSession(context, config, workingDirectory)) return ''
   const sessionId = agentSessionId(agentOf(context))
-  if (sessionId === null) return ''
-  if (cache instanceof Map && cache.has(sessionId)) return cache.get(sessionId)
-  const activeProject = projectStore ? projectStore.active() : undefined
-  const activeProjectId = activeProject ? activeProject.id : null
-  const maxChars = typeof readConfigValue(config?.memory_boot_chars) === 'number' ? readConfigValue(config?.memory_boot_chars) : 2000
-  const text = memoryStore ? memoryStore.boot(activeProjectId, maxChars) : ''
-  const scopeLabel = activeProject ? `用户级 + ${activeProject.title}` : '用户级'
-  const block = text === '' ? '' : `## 已确认记忆（${scopeLabel}）\n${text}`
-  if (cache instanceof Map) cache.set(sessionId, block)
+  if (!sessionId) return ''
+  const cached = cache.get(sessionId)
+  if (cached !== undefined) return cached
+  const active = projectStore.active()
+  const maxChars = readConfigValue(config.memory_boot_chars) ?? 2000
+  const text = memoryStore.boot(active?.id ?? null, maxChars)
+  if (!text) {
+    cache.set(sessionId, '')
+    return ''
+  }
+  const title = active
+    ? `## 已确认记忆（用户级 + ${active.title || active.name || active.id}）`
+    : '## 已确认记忆（用户级）'
+  const block = [title, text].join('\n')
+  cache.set(sessionId, block)
   return block
 }

@@ -32,6 +32,7 @@ import { qwenVoiceViews, type QwenVoiceView } from '@dsh-orb/voice/qwen'
 import { type VoiceSettings } from '@dsh-orb/voice/settings'
 import { defaultAvatarPath } from './helper-path.ts'
 import { isTccRight, openMicrophoneSettings, type TccMonitor, type TccStatus } from './tcc.ts'
+import { collectStaffState } from './staff.ts'
 import type { UpdateState } from './update.ts'
 import { visibleWhatsNew, WHATS_NEW_VERSION, type WhatsNewNotice } from './whats-new.ts'
 
@@ -52,9 +53,20 @@ interface RouteContext {
   }
   readonly sessionController: {
     modelCatalog(): unknown
+    list?(request: object, signal?: AbortSignal): Promise<unknown>
   }
   /** Optional service lookup; the desktop host exposes `attachments` this way. */
   get?(name: string): unknown
+}
+
+/** Push-to-talk control the helper's microphone badge drives (P2.3a). */
+export interface VoiceRouteControl {
+  /** WeChat focus key press (Ctrl+Win down, held). Idempotent while held. */
+  start(): Promise<{ held: boolean; changed: boolean }>
+  /** Release. Idempotent; never spawns a child just to stop. */
+  stop(): Promise<{ held: boolean; changed: boolean }>
+  /** Live child status for error reporting. */
+  status?(): { running: boolean; held: boolean; childPid: number | null }
 }
 
 /** Side effects that have to reach the live ball. */
@@ -125,6 +137,8 @@ interface RouteDeps {
   readonly store: ProfileStore
   readonly tcc: TccMonitor
   readonly control: OrbControl
+  /** Push-to-talk injector; absent routes answer 501 (non-Windows / not wired). */
+  readonly voice?: VoiceRouteControl
 }
 
 /** Mount `/.dsh-orb` and return the disposer. */
@@ -184,10 +198,17 @@ export function orbSupported(platform: NodeJS.Platform = process.platform): bool
 async function handle(deps: RouteDeps, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
   const path = url.pathname
+  const helperAuthed = helperTokenOk(deps, req) || helperQueryTokenOk(deps, url)
   const helperAsset = req.method === 'GET'
     && (path === `${PREFIX}/avatar` || path === `${PREFIX}/attachment`)
-    && helperTokenOk(deps, req)
-  if (!helperAsset) {
+    && helperAuthed
+  // The helper has no login cookie: the staff snapshot and the push-to-talk
+  // routes ride the socket token the same way avatar/attachment do. Without
+  // that token they fall back to the normal cookie auth, so the main window
+  // can still read the snapshot.
+  const helperRouted = (req.method === 'GET' && path === `${PREFIX}/staff/state`)
+    || (req.method === 'POST' && (path === `${PREFIX}/voice/start` || path === `${PREFIX}/voice/stop`))
+  if (!helperAsset && !(helperAuthed && helperRouted)) {
     const rejection = rejectionStatus(deps.ctx, req)
     if (rejection !== undefined) {
       res.writeHead(rejection)
@@ -206,6 +227,28 @@ async function handle(deps: RouteDeps, req: IncomingMessage, res: ServerResponse
   }
   if (method === 'GET' && path === `${PREFIX}/tcc`) {
     sendJson(res, 200, deps.tcc.status())
+    return
+  }
+  // Read-only staff snapshot for the helper drawer (P2.3). Platform-neutral:
+  // a Linux host still answers with whatever the services expose.
+  if (method === 'GET' && path === `${PREFIX}/staff/state`) {
+    sendJson(res, 200, await collectStaffState(deps.ctx))
+    return
+  }
+  // Push-to-talk bridge to the WeChat injector (P2.3a). Windows-only in
+  // practice; other platforms get the injector's own Chinese error.
+  if (method === 'POST' && (path === `${PREFIX}/voice/start` || path === `${PREFIX}/voice/stop`)) {
+    if (deps.voice === undefined) {
+      sendJson(res, 501, { ok: false, error: '语音功能未启用（非 Windows 平台或注入器未接线）' })
+      return
+    }
+    const action = path === `${PREFIX}/voice/start` ? 'start' : 'stop'
+    try {
+      const result = action === 'start' ? await deps.voice.start() : await deps.voice.stop()
+      sendJson(res, 200, { ok: true, action, ...result })
+    } catch (error) {
+      sendJson(res, 409, { ok: false, action, error: errorMessage(error) })
+    }
     return
   }
   // Update management sits above the platform gate: Linux has no ball but still runs this host.
@@ -762,6 +805,12 @@ function sendImage(res: ServerResponse, method: string, body: Buffer, mime: stri
 function helperTokenOk(deps: RouteDeps, req: IncomingMessage): boolean {
   const header = req.headers[HELPER_HEADER]
   return typeof header === 'string' && deps.control.helperAuthorized(header)
+}
+
+/** Helper token passed as `?token=...` — same token, same constant-time compare. */
+function helperQueryTokenOk(deps: RouteDeps, url: URL): boolean {
+  const token = url.searchParams.get('token')
+  return token !== null && token !== '' && deps.control.helperAuthorized(token)
 }
 
 export function tokensMatch(given: string, expected: string): boolean {

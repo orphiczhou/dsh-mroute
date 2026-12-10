@@ -54,20 +54,30 @@ function collectPaths(value, out, key = '') {
 }
 
 function canonical(value) {
-  let resolved = path.resolve(value)
-  try {
-    resolved = fs.realpathSync.native(resolved)
-  } catch {
-    // 新文件/新目录：对最近的已存在父目录做 realpath，再拼回剩余段。
+  const absolute = path.resolve(value)
+  // 逐级向上找「最近的已存在目录」做 realpath，再把不存在的尾段拼回。
+  // 旧实现只看一层父目录：base/project/a.js 的父目录 base/project 不存在时直接
+  // 返回字面量，子会话把 cwd 指向项目目录就会被误拒（审计 S-2）。
+  const missing = []
+  let current = absolute
+  for (;;) {
     try {
-      const parent = path.dirname(resolved)
-      const parentReal = fs.realpathSync.native(parent)
-      resolved = path.join(parentReal, path.basename(resolved))
-    } catch {
-      // 父目录也不存在：保留 path.resolve 结果。
+      const real = fs.realpathSync.native(current)
+      const resolved = missing.length > 0 ? path.join(real, ...missing.reverse()) : real
+      return isWin ? resolved.toLowerCase() : resolved
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') {
+        // 权限/其他错误：无法证明逃逸，按字面路径比较（保持旧行为）。
+        return isWin ? absolute.toLowerCase() : absolute
+      }
+      const parent = path.dirname(current)
+      if (parent === current) {
+        return isWin ? absolute.toLowerCase() : absolute
+      }
+      missing.push(path.basename(current))
+      current = parent
     }
   }
-  return isWin ? resolved.toLowerCase() : resolved
 }
 
 function within(candidate, root) {
@@ -77,14 +87,22 @@ function within(candidate, root) {
 }
 
 /**
- * @param {{ assistantWorkspace: string, homeDir: string }} options
+ * @param {{ assistantWorkspace: string, homeDir: string, extraRoots?: string[] }} options
  * @returns {(exec: { name: string, arguments: unknown, agent?: { session?: { header?: { cwd?: string } } } }) => string | undefined}
+ *
+ * 语义（审计 S-2）：**所有会话同一套规则**，不再按 isChief 放行/拦截——
+ * selfcheck 用的就是生产同一个 `createFsGuard`，避免「测试与生产不同形」。
+ * 允许根 = extraRoots（项目册全部根 + dispatch.allow_cwd_roots）
+ *         + 参谋长工作区 + `$DSH_HOME/personal-core`。
  */
-export function createFsGuard({ assistantWorkspace, homeDir, isChief = () => true }) {
-  const allowedRoots = [assistantWorkspace, path.join(homeDir, 'personal-core')].filter(Boolean)
+export function createFsGuard({ assistantWorkspace, homeDir, extraRoots = [] } = {}) {
+  const allowedRoots = [
+    ...(Array.isArray(extraRoots) ? extraRoots : []),
+    assistantWorkspace,
+    path.join(homeDir, 'personal-core'),
+  ].filter((root) => typeof root === 'string' && root.trim() !== '')
 
   return function fsWriteGuard(exec) {
-    if (typeof isChief === 'function' && !isChief(exec?.agent)) return undefined
     if (!WRITE_TOOL_NAMES.has(exec?.name)) return undefined
     const args = exec?.arguments
     const paths = []
@@ -98,7 +116,7 @@ export function createFsGuard({ assistantWorkspace, homeDir, isChief = () => tru
       const absolute = path.isAbsolute(raw) ? raw : path.resolve(base, raw)
       const candidate = canonical(absolute)
       if (!allowedRoots.some((root) => within(candidate, root))) {
-        return `指挥官只能修改自己的工作区（${assistantWorkspace}）或记忆目录（${path.join(homeDir, 'personal-core')}）；拒绝写入：${raw}`
+        return `只能修改参谋长工作区（${assistantWorkspace}）、记忆目录（${path.join(homeDir, 'personal-core')}）或已登记项目目录；拒绝写入：${raw}`
       }
     }
     return undefined

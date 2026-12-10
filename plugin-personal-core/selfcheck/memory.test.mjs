@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { MemoryStore, tokenize } from '../lib/memory.js'
+import { MemoryStore, tokenize, dailyLogFile } from '../lib/memory.js'
 import { memoryFile } from '../lib/paths.js'
+import { createRememberTool } from '../lib/tools/memory.js'
 
 function tempHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'personal-core-'))
@@ -106,4 +107,22 @@ test('memory: stats 汇总', () => {
   assert.equal(s.candidate, 1)
   assert.equal(s.user, 1)
   assert.equal(s.project, 1)
+})
+
+test('memory: assistant_remember 成功后写当日 daily 日志（P4-F 接线）', async () => {
+  const home = tempHome()
+  const store = new MemoryStore(home)
+  const tool = createRememberTool({
+    config: {},
+    projects: {},
+    memory: store,
+    ctx: { logger: { debug() {} } },
+  })
+  const text = '每日日志接线测试事实'
+  const output = await tool.execute({ text, kind: 'fact', confirm: true })
+  assert.match(output, /已记忆/)
+
+  const daily = fs.readFileSync(dailyLogFile(home), 'utf8')
+  assert.match(daily, new RegExp(text))
+  assert.match(daily, /\[fact\]/, 'daily 行带 kind')
 })

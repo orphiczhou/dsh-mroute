@@ -9,6 +9,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { LanScheduler } from './scheduler.js'
+import { createWriteApi } from './http-write-api.js'
 
 export const name = 'lan-scheduler'
 export const inject = ['tools', 'interconnect']
@@ -229,6 +230,52 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => () => clearInterval(timer), 'lan-scheduler:timer')
   }
 
+  // HTTP 写口（P4-C）：默认关闭；显式 enabled 或 LAN_SCHED_HTTP=1 才起，
+  // 且 token 缺失时 start() 拒绝监听（fail-closed）。与 sched_* 同一台账、同一进程。
+  const writeApiConfig = config.httpApi && typeof config.httpApi === 'object' ? config.httpApi : {}
+  const writeApiEnabled = writeApiConfig.enabled === true || process.env.LAN_SCHED_HTTP === '1'
+  let writeApi = null
+  if (writeApiEnabled) {
+    writeApi = createWriteApi({
+      scheduler,
+      token: process.env.LAN_SCHED_TOKEN ?? (typeof writeApiConfig.token === 'string' ? writeApiConfig.token : ''),
+      host: typeof writeApiConfig.host === 'string' && writeApiConfig.host.trim() ? writeApiConfig.host.trim() : undefined,
+      port: Number(writeApiConfig.port) > 0 ? Number(writeApiConfig.port) : undefined,
+      logger,
+      auditFile:
+        typeof writeApiConfig.auditFile === 'string' && writeApiConfig.auditFile.trim()
+          ? writeApiConfig.auditFile.trim()
+          : undefined,
+      rateLimitPerMin:
+        Number(writeApiConfig.rateLimitPerMin) > 0 ? Number(writeApiConfig.rateLimitPerMin) : undefined,
+      bodyLimitBytes:
+        Number(writeApiConfig.bodyLimitBytes) > 0 ? Number(writeApiConfig.bodyLimitBytes) : undefined,
+    })
+    const startWriteApi = () => {
+      let stopped = false
+      writeApi.start().catch((error) => {
+        if (stopped) return
+        logger.error?.(`[lan-scheduler] write API failed to start: ${error?.message ?? error}`)
+      })
+      return () => {
+        stopped = true
+        void writeApi.close()
+      }
+    }
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(startWriteApi, 'lan-scheduler:http-write-api')
+    } else {
+      startWriteApi()
+    }
+  }
+
   logger.info?.('[lan-scheduler] ready (tools: sched_*)')
-  return { scheduler, dispose: () => clearInterval(timer) }
+  return {
+    scheduler,
+    writeApi,
+    dispose: () => {
+      clearInterval(timer)
+      if (writeApi) void writeApi.close()
+    },
+  }
 }

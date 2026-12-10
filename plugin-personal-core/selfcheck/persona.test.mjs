@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ensurePersonaFiles, readPersona, buildIdentityBlock, buildFocusBlock, buildMemoryBlock } from '../lib/persona.js'
+import { ensurePersonaFiles, setPersonaReadonly, readPersona, buildIdentityBlock, buildFocusBlock, buildMemoryBlock } from '../lib/persona.js'
+import { createBriefTool } from '../lib/tools/brief.js'
 import { ProjectStore } from '../lib/projects.js'
 import { MemoryStore } from '../lib/memory.js'
 import { personaDir } from '../lib/paths.js'
@@ -27,6 +28,8 @@ test('persona: 默认文件生成 + 幂等不覆盖', () => {
   const home = tempHome()
   const written = ensurePersonaFiles(home, null)
   assert.deepEqual([...written].sort(), ['IDENTITY.md', 'RELATIONSHIP.md', 'SOUL.md'])
+  // P4-F：默认写盘后设只读（对齐 OpenClaw chmod 444）；测试改写前先解锁，断言不变。
+  setPersonaReadonly(home, false)
   // 用户改写后再次 ensure 不覆盖
   fs.writeFileSync(path.join(personaDir(home), 'SOUL.md'), '用户自定义灵魂', 'utf8')
   ensurePersonaFiles(home, null)
@@ -125,4 +128,22 @@ test('persona: header 缺 cwd/id 时返回空（同步，不抛）', () => {
   const noId = contextWithCwd(CONFIG.assistant_workspace)
   noId.agent.session.header.id = undefined
   assert.equal(buildMemoryBlock(noId, CONFIG, memory, projects, new Map()), '')
+})
+
+test('persona: assistant_brief 人设行（正常 / 已改动 N 处）', async () => {
+  const home = tempHome()
+  ensurePersonaFiles(home, null)
+  const brief = createBriefTool({
+    config: CONFIG,
+    projects: new ProjectStore(home),
+    memory: new MemoryStore(home),
+    homeDir: home,
+  })
+  const normal = await brief.execute({})
+  assert.match(normal, /人设文件：正常/)
+
+  setPersonaReadonly(home, false)
+  fs.writeFileSync(path.join(personaDir(home), 'SOUL.md'), '用户改写后的灵魂', 'utf8')
+  const drifted = await brief.execute({})
+  assert.match(drifted, /人设文件：已改动（1 处）/)
 })

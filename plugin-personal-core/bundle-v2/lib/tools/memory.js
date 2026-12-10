@@ -27,7 +27,7 @@ function resolveScope(args, projects) {
   return { scope, projectId }
 }
 
-export function createRememberTool({ config, projects, memory }) {
+export function createRememberTool({ config, projects, memory, ctx }) {
   return {
     name: 'assistant_remember',
     description:
@@ -71,6 +71,15 @@ export function createRememberTool({ config, projects, memory }) {
         throw new Error(errorMessage(error))
       }
       const entry = result.entry
+      // P4-F 接线：记忆成功后同步写当日 daily 日志（供启动 promoteDaily 升级）；
+      // 重复记忆不重复写 daily（避免 minCount 被重复计数），日志失败只写 debug。
+      if (!result.duplicate) {
+        try {
+          memory.dailyLog(new Date(), { kind, text })
+        } catch (error) {
+          ctx?.logger?.debug?.(`[personal-core] assistant_remember dailyLog 失败: ${errorMessage(error)}`)
+        }
+      }
       const scopeLabel = entry.scope === 'user' ? '用户级' : `项目:${entry.project_id}`
       return line(
         `已记忆 ${entry.id}（${scopeLabel} · ${entry.kind} · ${entry.status}）：${entry.text}`,

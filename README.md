@@ -222,7 +222,7 @@ plugin-orb-quota/        # 大肥鱼浮球 × 多渠道额度（dsh-orb-cordis �
 plugin-lan-scheduler/    # LAN 多机 DSH 调度层（可靠性深化 + 审计）
 plugin-lan-status/       # 只读多节点状态面板（Host 值班台 + Client dock 入口，v0.3.0）
 plugin-lan-trust/        # 可信 LAN 自动登录网关（token→cookie，浏览器无 token）
-plugin-personal-core/    # 参谋长 + orb 融合（浮球/会话树/项目册/派发/记忆，v0.6.0-p2.4，见其 docs/12）
+plugin-personal-core/    # 参谋长 + orb 融合（浮球/会话树/项目册/派发/记忆/技能/值守/局域网，v0.9.18-p7.4，浮窗会话列表见其 docs/24，P6 界面/语音/全工具面大类与文件能力开关见其 docs/26，P7-G1 跨会话读写见其 docs/27（P7.2 跨区限制热修、P7.4 全局桥接去白名单同章））
 plugin-feishu-mirror/    # 飞书镜像插件（每根会话一个私密群）
 plugin-lark-kb-mcp/      # lark-mcp 包装插件（显式注入 credentials，修复模板启动失败）
 _template/               # 新插件脚手架
@@ -247,6 +247,7 @@ AGENTS.md                # 工作区协作方法与环境事实（指挥官/工�
 | [docs/feishu-dsh-deployment.md](docs/feishu-dsh-deployment.md) | 飞书 IM 桥 + 知识库 + 群镜像部署记录（含权限坑） |
 | [plugin-personal-core/docs/00-design.md](plugin-personal-core/docs/00-design.md) | 参谋长 P0 设计（身份/记忆/项目册/派发/边界） |
 | [plugin-personal-core/docs/01-p0-acceptance.md](plugin-personal-core/docs/01-p0-acceptance.md) | 参谋长 P0 真机验收记录（含限制与复验命令） |
+| [plugin-personal-core/docs/27-g1-dialog.md](plugin-personal-core/docs/27-g1-dialog.md) | P7-G1 跨会话对话闭环（read/send、dry-run、工作区门、审计、限流、prompt 实测形状） |
 | [AGENTS.md](AGENTS.md) | 协作纪律 + 环境坑（type 数组、PS BOM、dsh-app:// 等） |
 
 ## 开发与自检

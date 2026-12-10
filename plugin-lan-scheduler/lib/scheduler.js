@@ -666,6 +666,7 @@ export class LanScheduler {
   }
 
   submit({
+    id,
     title,
     prompt,
     priority = 0,
@@ -675,9 +676,15 @@ export class LanScheduler {
     ownerInstanceId,
     ownerSessionId,
     maxAttempts,
+    leaseMs,
   }) {
     if (!prompt || String(prompt).trim() === '') throw new Error('prompt is required')
     if (byteLength(prompt) > MAX_PROMPT_BYTES) throw new Error(`prompt exceeds ${MAX_PROMPT_BYTES} bytes`)
+    // 显式 id（HTTP 写口用）：同 id 已存在时幂等返回，由调用方判断内容是否一致。
+    if (id) {
+      const explicit = this.state.tasks[String(id)]
+      if (explicit) return { ok: true, duplicate: true, task: explicit }
+    }
     if (dedupeKey) {
       const duplicate = Object.values(this.state.tasks).find(
         (task) => task.dedupeKey === dedupeKey && !TERMINAL.has(task.status),
@@ -685,7 +692,7 @@ export class LanScheduler {
       if (duplicate) return { ok: true, duplicate: true, task: duplicate }
     }
     const task = {
-      id: `t-${Date.now().toString(36)}-${this.state.seq + 1}`,
+      id: asString(id, '').trim() || `t-${Date.now().toString(36)}-${this.state.seq + 1}`,
       title: asString(title, String(prompt).split('\n')[0].slice(0, 80)),
       prompt: String(prompt),
       priority: asNumber(priority, 0),
@@ -697,6 +704,7 @@ export class LanScheduler {
       dedupeKey: asString(dedupeKey, '') || null,
       ownerInstanceId: asString(ownerInstanceId, '') || null,
       ownerSessionId: asString(ownerSessionId, '') || null,
+      leaseMs: asNumber(leaseMs, 0) > 0 ? asNumber(leaseMs, 0) : null,
       workerId: null,
       instanceId: null,
       sessionId: null,
@@ -792,7 +800,8 @@ export class LanScheduler {
           if (!latest || latest.status !== 'dispatching' || latest.leaseToken !== leaseToken) {
             return { ok: false, reason: 'superseded', task: latest }
           }
-          const leaseUntil = new Date(this.now() + this.leaseMs).toISOString()
+          const leaseMs = asNumber(latest.leaseMs, this.leaseMs)
+          const leaseUntil = new Date(this.now() + Math.max(1000, leaseMs)).toISOString()
           this.commit('dispatch-delivered', {
             taskId,
             workerId: worker.id,

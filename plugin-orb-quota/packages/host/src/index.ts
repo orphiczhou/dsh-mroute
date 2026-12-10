@@ -14,6 +14,7 @@ import { exemptReleaseAge, ownPackage, UpdateChecker } from './update.ts'
 import { DEFERRED_INSTALL_CEILING_MS, deferredInstallInProgress } from './deferred-install.ts'
 import { KOFFI_DIR_ENV, ownPackageRoot, removeStaleStages, stageKoffi } from './native-images.ts'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import { resolveInjectorScript, VoiceInjector } from './voice-injector.ts'
 
 /** Cordis plugin name. */
 export const name = 'orb-host'
@@ -26,6 +27,9 @@ export const inject = [
   'workspaceController',
   'sessions',
   'agentDefaultModel',
+  // The desktop host's sessionController.list() is remote-backed: without this
+  // service it throws `cannot get property "remoteAccess" without inject`.
+  'remoteAccess',
 ]
 
 export type { OrbContext }
@@ -85,7 +89,27 @@ export function apply(ctx: OrbContext, config: { autoStart?: boolean } = {}): vo
   ctx.effect(() => {
     const detachQuestions = runtime.attachQuestions()
     const detachPermissions = watchOrbPermissions(ctx, store)
-    const detachRoutes = registerOrbRoutes({ ctx, store, tcc, control: runtime })
+    // Push-to-talk injector (P2.3a): Windows only, one resident child, serial
+    // commands. Created inside the effect so dispose is paired with it.
+    const voiceInjector = process.platform === 'win32'
+      ? new VoiceInjector({
+        scriptPath: resolveInjectorScript(),
+        log: (message) => { console.error(`dsh-orb: ${message}`) },
+      })
+      : undefined
+    const detachRoutes = registerOrbRoutes({
+      ctx,
+      store,
+      tcc,
+      control: runtime,
+      ...(voiceInjector !== undefined ? {
+        voice: {
+          start: () => voiceInjector.start(),
+          stop: () => voiceInjector.stop(),
+          status: () => voiceInjector.status(),
+        },
+      } : {}),
+    })
     // Theme and locale follow the official settings document; a missing
     // settings service leaves the ball on its system defaults.
     const detachAppearance = watchAppearance(ctx, (appearance) => { runtime.setAppearance(appearance) })
@@ -123,6 +147,12 @@ export function apply(ctx: OrbContext, config: { autoStart?: boolean } = {}): vo
       detachQuestions()
       detachPermissions()
       detachRoutes()
+      // Releases Ctrl+Win if held and kills the resident child; never throws.
+      if (voiceInjector !== undefined) {
+        void voiceInjector.dispose().catch((error: unknown) => {
+          console.error(`dsh-orb: voice injector dispose failed: ${error instanceof Error ? error.message : String(error)}`)
+        })
+      }
       detachAppearance()
       detachUpdates()
       detachHistory()

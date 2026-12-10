@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-personal-core",
-  "version": "0.6.2-p2.6",
+  "version": "0.9.18-p7.4",
   "private": true,
   "description": "Chief-of-staff bundle for DeepSeek Harness: persona, projects, memory, dispatch, floating ball, staff chat, voice.",
   "type": "module",
@@ -68,7 +68,7 @@
     "zod": "^4.4.3"
   },
   "scripts": {
-    "check": "node --check index.js && node --check lib/config-schema.js && node --check lib/config-value.js && node --check lib/paths.js && node --check lib/assistant-scope.js && node --check lib/persona.js && node --check lib/projects.js && node --check lib/memory.js && node --check lib/format.js && node --check lib/fs-guard.js && node --check lib/tools/project.js && node --check lib/tools/goal.js && node --check lib/tools/run.js && node --check lib/tools/memory.js && node --check lib/tools/brief.js && node --check lib/voice/injector.js && node --check lib/voice/voice-gesture.js && node --check client.js && node --check dist/host/index.js && node --check dist/helper/lib/main.js",
+    "check": "node --check index.js && node --check lib/config-schema.js && node --check lib/config-value.js && node --check lib/paths.js && node --check lib/assistant-scope.js && node --check lib/persona.js && node --check lib/projects.js && node --check lib/memory.js && node --check lib/format.js && node --check lib/fs-guard.js && node --check lib/tools/project.js && node --check lib/tools/goal.js && node --check lib/tools/dispatch.js && node --check lib/tools/run.js && node --check lib/tools/memory.js && node --check lib/tools/brief.js && node --check lib/tools/dialog.js && node --check lib/voice/injector.js && node --check lib/voice/voice-gesture.js && node --check client.js && node --check dist/host/index.js && node --check dist/helper/lib/main.js && node --check lib/tools/lan.js && node --check lib/skills/store.js && node --check lib/skills/tools.js && node --check lib/skills/run.js && node --check lib/skills/prompt.js && node --check lib/watch/state.js && node --check lib/watch/checks.js && node --check lib/watch/runner.js && node --check lib/watch/tools.js",
     "selfcheck": "node --test selfcheck/*.test.mjs"
   }
 }

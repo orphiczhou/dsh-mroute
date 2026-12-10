@@ -117,6 +117,27 @@ export class VoiceInjector {
   }
 
   /**
+   * 预热：拉起子进程并跑一次 PING，不注入任何按键。
+   *
+   * 首次启动要付 PowerShell 冷启动 + Add-Type 编译（实测 READY 约 2.6s），
+   * 空闲时先付掉，真正的 Alt 点按才不会被冷启动拖到松开之后。失败只记日志
+   * （下次 start 会重新拉起），不抛错、不改变 held。
+   */
+  async prewarm() {
+    this.#assertUsable()
+    return this.#enqueue(async () => {
+      try {
+        await this.#ensureChild()
+        await this.#sendLine('PING', 'PONG')
+        return { ready: true }
+      } catch (error) {
+        this.log(`语音注入器预热失败：${messageOf(error)}`)
+        return { ready: false }
+      }
+    })
+  }
+
+  /**
    * 释放资源：尽力 stop → QUIT → 等退出 → 超时 kill；之后不再拉起。
    * 该方法不抛错（失败只记日志），便于放在 finally 里。
    */

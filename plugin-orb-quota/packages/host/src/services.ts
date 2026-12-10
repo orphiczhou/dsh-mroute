@@ -3,6 +3,7 @@
  */
 
 import { isAbsolute, relative, resolve } from 'node:path'
+import { ORB_AGENT_PRESET } from './history.ts'
 import { isPermissionPreset, type PermissionPreset, type ProfileStore } from './preferences.ts'
 
 interface SessionLike {
@@ -80,7 +81,9 @@ function pinSession(
 function isOrbSession(session: SessionLike, workspaceRoot: string): boolean {
   const preset = session.header?.agentPreset
   const cwd = session.header?.cwd
-  if ((preset !== 'computer-use' && preset !== 'standard') || cwd === undefined) return false
+  // `chief` is what the ball mints now; `computer-use` and `standard` keep the Access chip
+  // working for sessions created before P2.2 (and for a plain chat opened in the workspace).
+  if ((preset !== ORB_AGENT_PRESET && preset !== 'computer-use' && preset !== 'standard') || cwd === undefined) return false
   return isOrbWorkspace(cwd, workspaceRoot)
 }
 

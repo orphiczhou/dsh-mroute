@@ -412,7 +412,7 @@ describe('ball control socket', { concurrency: 1 }, () => {
       // The official list marks a never-prompted conversation blank. The main window reuses that
       // draft instead of minting another, which is why its list never fills with 未命名对话; the
       // ball used to mint one per press, and this is the alignment.
-      harness.listItems.push({ sessionId: current, cwd: orb, origin: 'user', blank: true, projections: { values: { agentPreset: 'computer-use' } } })
+      harness.listItems.push({ sessionId: current, cwd: orb, origin: 'user', blank: true, projections: { values: { agentPreset: 'chief' } } })
       let seen = chromeCount()
       client.send({ type: 'new' })
       await waitFor(() => chromeCount() > seen)
@@ -420,7 +420,7 @@ describe('ball control socket', { concurrency: 1 }, () => {
 
       // The selected blank stays in the list (the main window shows exactly that one), while the
       // other empties are hidden — that is what keeps the panel from filling with 未命名对话.
-      harness.listItems.push({ sessionId: 'session-empty-other', cwd: orb, origin: 'user', blank: true, projections: { values: { agentPreset: 'computer-use' } } })
+      harness.listItems.push({ sessionId: 'session-empty-other', cwd: orb, origin: 'user', blank: true, projections: { values: { agentPreset: 'chief' } } })
       client.send({ type: 'history' })
       await waitFor(() => client.messages.some((message) => message.type === 'history'))
       const history = client.messages.filter((message) => message.type === 'history').at(-1) as { items: { sessionId: string }[] }
@@ -584,7 +584,7 @@ describe('ball control socket', { concurrency: 1 }, () => {
     }
   })
 
-  it('lists only Computer Use chats in dsh_orb and replays one when opened', async () => {
+  it('lists only commander chats in dsh_orb, hides legacy Computer Use chats, and replays one when opened', async () => {
     const harness = boot()
     const client = await connect(harness.runtime)
     try {
@@ -593,15 +593,16 @@ describe('ball control socket', { concurrency: 1 }, () => {
           sessionId: `session-row-${index}`,
           cwd: orb,
           origin: 'user',
-          projections: { values: { agentPreset: 'computer-use', title: `标题${index}` } },
+          projections: { values: { agentPreset: 'chief', title: `标题${index}` } },
         })
       }
       harness.listItems.push(
-        { sessionId: 'session-keep', cwd: orb, origin: 'user', running: false, projections: { values: { agentPreset: 'computer-use', title: '第一段' } } },
+        { sessionId: 'session-keep', cwd: orb, origin: 'user', running: false, projections: { values: { agentPreset: 'chief', title: '第一段' } } },
         { sessionId: 'session-sub', cwd: orb, origin: 'subagent', projections: { values: { title: '子代理' } } },
-        { sessionId: 'session-else', cwd: '/tmp/nope', origin: 'user', projections: { values: { agentPreset: 'computer-use', title: '别处' } } },
+        { sessionId: 'session-else', cwd: '/tmp/nope', origin: 'user', projections: { values: { agentPreset: 'chief', title: '别处' } } },
         { sessionId: 'session-std', cwd: orb, origin: 'user', projections: { values: { agentPreset: 'standard', title: '标准' } } },
-        { sessionId: 'session-child', cwd: join(orb, 'child'), origin: 'user', projections: { values: { agentPreset: 'computer-use', title: '子目录' } } },
+        { sessionId: 'session-legacy', cwd: orb, origin: 'user', projections: { values: { agentPreset: 'computer-use', title: '旧模式' } } },
+        { sessionId: 'session-child', cwd: join(orb, 'child'), origin: 'user', projections: { values: { agentPreset: 'chief', title: '子目录' } } },
         { sessionId: 'session-blank', cwd: orb, origin: 'user', running: true },
       )
       client.send({ type: 'history' })
@@ -611,6 +612,7 @@ describe('ball control socket', { concurrency: 1 }, () => {
       assert.equal(history.items.some((item) => item.sessionId === 'session-sub'), false)
       assert.equal(history.items.some((item) => item.sessionId === 'session-else'), false)
       assert.equal(history.items.some((item) => item.sessionId === 'session-std'), false)
+      assert.equal(history.items.some((item) => item.title === '旧模式'), false, 'legacy Computer Use chats leave the default list')
       assert.equal(history.items.some((item) => item.sessionId === 'session-child'), false)
       assert.equal(history.items.some((item) => item.title === '子目录'), false)
       harness.listItems.splice(0, harness.listItems.length, harness.listItems.find((item) => item.sessionId === 'session-keep') as Row)
@@ -729,7 +731,7 @@ describe('ball control socket', { concurrency: 1 }, () => {
       await waitFor(() => client.messages.some((message) => message.type === 'session'))
       const session = client.messages.find((message) => message.type === 'session') as { sessionId: string }
       assert.match(session.sessionId, /^session-/)
-      assert.equal(harness.calls.create[0]?.agentPreset, 'computer-use')
+      assert.equal(harness.calls.create[0]?.agentPreset, 'chief')
       assert.equal(harness.calls.create[0]?.sessionId, undefined)
       assert.deepEqual(Object.keys(harness.calls.workspace ?? {}), ['path'])
       assert.equal(harness.calls.workspace?.path, orb)
@@ -742,7 +744,7 @@ describe('ball control socket', { concurrency: 1 }, () => {
       assert.deepEqual(harness.savedDefaults, [])
       const saved = JSON.parse(readFileSync(join(home, 'dsh-orb', 'floating-session.json'), 'utf8')) as { sessionId: string }
       assert.equal(saved.sessionId, session.sessionId)
-      assert.equal(harness.pins.at(-1)?.preset, 'danger-full-access')
+      assert.equal(harness.pins.at(-1)?.preset, 'workspace-write')
       assert.equal(harness.pins.at(-1)?.cwd, orb)
 
       client.send({ type: 'permission', preset: 'read-only' })
@@ -779,7 +781,7 @@ describe('ball control socket', { concurrency: 1 }, () => {
       assert.equal(harness.store.millifractionEnabled(), true)
       assert.equal(harness.store.coordinateMode(), 'millifraction')
       assert.equal(harness.calls.create.at(-1)?.sessionId, undefined)
-      assert.equal(harness.calls.create.at(-1)?.agentPreset, 'computer-use')
+      assert.equal(harness.calls.create.at(-1)?.agentPreset, 'chief')
       const afterFraction = harness.calls.create.length
       client.send({ type: 'set-millifraction', enabled: true })
       await new Promise((resolve) => setTimeout(resolve, 40))
@@ -1756,7 +1758,7 @@ describe('ball control socket', { concurrency: 1 }, () => {
         cwd: orb,
         origin: 'user',
         running: true,
-        projections: { values: { agentPreset: 'computer-use', title: '在跑' } },
+        projections: { values: { agentPreset: 'chief', title: '在跑' } },
       })
       const after = await stopWithPendingCancel(
         harness,

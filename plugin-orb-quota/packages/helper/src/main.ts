@@ -345,6 +345,107 @@ ipcMain.on('orb:open', (event, sessionId) => {
   if (typeof sessionId === 'string') write({ type: 'open', sessionId })
 })
 
+// Staff drawer (P2.3): the snapshot lives behind the orb host's HTTP face, not
+// the helper socket, because it is read-only state; same loopback + token.
+ipcMain.handle('orb:staff-state', (event) => {
+  if (!fromBall(event)) return Promise.resolve({ ok: false, error: 'unauthorized' })
+  return fetchStaffState()
+})
+
+// Voice badge (P2.3a): POST to the host's injector routes through here so the
+// renderer never handles tokens itself.
+ipcMain.handle('orb:voice-http-start', (event) => {
+  if (!fromBall(event)) return Promise.resolve({ ok: false, error: 'unauthorized' })
+  return callVoiceRoute('start')
+})
+
+ipcMain.handle('orb:voice-http-stop', (event) => {
+  if (!fromBall(event)) return Promise.resolve({ ok: false, error: 'unauthorized' })
+  return callVoiceRoute('stop')
+})
+
+interface HelperHttpResponse {
+  ok: boolean
+  status?: number
+  error?: string
+  body?: string
+}
+
+const MAX_STAFF_RESPONSE_BYTES = 2 * 1024 * 1024
+
+function orbHttpRequest(path: string, method: 'GET' | 'POST', body?: string): Promise<HelperHttpResponse> {
+  const port = Number(webPort)
+  if (!Number.isInteger(port) || port <= 0 || !token) {
+    return Promise.resolve({ ok: false, error: 'helper is not connected to the orb host' })
+  }
+  return new Promise((resolve) => {
+    const req = httpRequest({
+      hostname: '127.0.0.1',
+      port,
+      path,
+      method,
+      headers: {
+        'x-dsh-orb-helper': token,
+        ...(body !== undefined ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}),
+      },
+    }, (res) => {
+      const chunks: Buffer[] = []
+      let size = 0
+      res.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > MAX_STAFF_RESPONSE_BYTES) {
+          req.destroy()
+          resolve({ ok: false, error: 'response too large' })
+          return
+        }
+        chunks.push(chunk)
+      })
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        if (res.statusCode !== 200) {
+          let message = text
+          try {
+            const parsed: unknown = JSON.parse(text)
+            if (typeof parsed === 'object' && parsed !== null) {
+              const error = (parsed as Record<string, unknown>).error
+              if (typeof error === 'string') message = error
+            }
+          } catch { /* not JSON — keep raw text */ }
+          resolve({ ok: false, status: res.statusCode, error: message || `HTTP ${res.statusCode}` })
+          return
+        }
+        resolve({ ok: true, body: text })
+      })
+    })
+    req.setTimeout(15000, () => {
+      req.destroy()
+      resolve({ ok: false, error: 'request timed out' })
+    })
+    req.on('error', (error) => resolve({ ok: false, error: error.message }))
+    req.end(body)
+  })
+}
+
+async function fetchStaffState(): Promise<HelperHttpResponse & { parsed?: unknown }> {
+  const response = await orbHttpRequest('/.dsh-orb/staff/state', 'GET')
+  if (!response.ok || response.body === undefined) return response
+  try {
+    return { ...response, parsed: JSON.parse(response.body) as unknown }
+  } catch {
+    return { ok: false, error: 'staff state response was not valid JSON' }
+  }
+}
+
+async function callVoiceRoute(action: 'start' | 'stop'): Promise<HelperHttpResponse & { parsed?: unknown }> {
+  const response = await orbHttpRequest(`/.dsh-orb/voice/${action}`, 'POST', '{}')
+  if (!response.ok || response.body === undefined) return response
+  try {
+    return { ...response, parsed: JSON.parse(response.body) as unknown }
+  } catch {
+    return { ok: false, error: `voice ${action} response was not valid JSON` }
+  }
+}
+
 /** The quota card's "open the quota panel" affordance: same path the menu row uses. */
 ipcMain.on('orb:open-main', (event) => {
   if (!fromBall(event)) return
@@ -393,6 +494,14 @@ ipcMain.on('orb:copy', (event, text) => {
   if (!fromBall(event)) return
   if (typeof text !== 'string' || text.length > 1_000_000) return
   clipboard.writeText(text)
+})
+
+// Voice badge clipboard fallback: the renderer cannot always read the clipboard
+// while WeChat steals focus, so the read goes through here.
+ipcMain.handle('orb:read-clipboard', (event) => {
+  if (!fromBall(event)) return ''
+  const text = clipboard.readText()
+  return text.length > 100_000 ? '' : text
 })
 
 ipcMain.handle('orb:menu', async (event) => {

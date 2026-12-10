@@ -32,6 +32,7 @@ import { cancelRuntimeDownload, isRuntimeDownloadCancelled, purgeRuntimeArtifact
 import { helperMain } from './helper-path.ts'
 import {
   HistoryCleaner,
+  ORB_AGENT_PRESET,
   type HistoryPersistence,
   type HistoryPreview,
   type HistorySessionRow,
@@ -1115,7 +1116,7 @@ export class OrbRuntime {
     }
     const session = await this.ctx.sessionController.create({
       workspaceId,
-      agentPreset: 'computer-use',
+      agentPreset: ORB_AGENT_PRESET,
     })
     return this.adopt(session.sessionId)
   }
@@ -2625,7 +2626,7 @@ export class OrbRuntime {
     }
     const session = await this.ctx.sessionController.create({
       workspaceId: await this.workspaceId(),
-      agentPreset: 'computer-use',
+      agentPreset: ORB_AGENT_PRESET,
     })
     await this.adopt(session.sessionId)
     this.resetTranscript()
@@ -2651,9 +2652,21 @@ export class OrbRuntime {
 
   private async openSession(sessionId: string): Promise<void> {
     if (!sessionId.startsWith('session-') || sessionId.length > 80) return
-    const rows = await this.historyRecords()
-    const row = rows.find((item) => item.sessionId === sessionId)
-    if (!row) return
+    // The staff drawer opens sessions from any Workspace, so the row lookup is
+    // the unfiltered official list — orb-workspace history rows are a subset of
+    // it, so the history button keeps its behaviour. An id the Host does not
+    // know is rejected here, not silently resolved.
+    let running = false
+    let known = false
+    try {
+      const rows = await this.listHistoryRows()
+      const row = asRecord(rows.find((item) => item.sessionId === sessionId))
+      known = row !== undefined
+      running = row?.running === true
+    } catch (error) {
+      console.error(`dsh-orb: session ${sessionId} could not be checked before opening: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (!known) return
     this.failQuestion('ask_user_question was aborted before the user answered', 'ASK_ABORTED')
     if (!(await this.openConversation(sessionId))) return
     await this.adopt(sessionId)
@@ -2661,7 +2674,7 @@ export class OrbRuntime {
     this.replaying = true
     this.drain()
     this.replaying = false
-    if (row.running) {
+    if (running) {
       this.beginTurn()
       this.watch()
     }
@@ -3109,7 +3122,7 @@ function isHistoryRow(record: Record<string, unknown>, orb: string): boolean {
   if (record.origin === 'subagent') return false
   if (typeof record.cwd !== 'string' || resolve(record.cwd) !== resolve(orb)) return false
   const preset = projection(record, 'agentPreset')
-  return preset === undefined || preset === 'computer-use'
+  return preset === undefined || preset === ORB_AGENT_PRESET
 }
 
 /**

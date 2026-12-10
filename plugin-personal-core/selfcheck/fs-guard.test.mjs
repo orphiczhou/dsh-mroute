@@ -8,10 +8,14 @@ import { createFsGuard } from '../lib/fs-guard.js'
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-guard-'))
 const assistant = path.join(base, 'assistant')
 const home = path.join(base, 'home')
+// 登记项目根：故意不创建 —— 复现生产里「项目目录/子文件尚不存在」的写盘场景。
+const project = path.join(base, 'project')
 fs.mkdirSync(assistant, { recursive: true })
 fs.mkdirSync(path.join(home, 'personal-core'), { recursive: true })
 
-const guard = createFsGuard({ assistantWorkspace: assistant, homeDir: home })
+// 生产同形：selfcheck 直接调生产同一个 createFsGuard（extraRoots=项目册根），
+// 不再用 isChief 开关区分「测试 guard / 生产 guard」（审计 S-2）。
+const guard = createFsGuard({ assistantWorkspace: assistant, homeDir: home, extraRoots: [project] })
 const exec = (name, args, cwd = base) => ({ name, arguments: args, agent: { session: { header: { cwd } } } })
 
 test('allows writing inside assistant workspace', () => {
@@ -22,14 +26,20 @@ test('allows writing inside personal-core memory dir', () => {
   assert.equal(guard(exec('write_file', { path: path.join(home, 'personal-core', 'notes.md') })), undefined)
 })
 
-test('denies writing a project path', () => {
-  const reason = guard(exec('edit_file', { path: path.join(base, 'project', 'a.js') }))
-  assert.match(reason, /只能修改自己的工作区/)
+test('allows writing inside a registered project root even when its parents do not exist yet', () => {
+  // 旧 canonical() 只看一层父目录：project 不存在 → 字面量比较 → 误拒。
+  assert.equal(guard(exec('write_file', { path: path.join(project, 'a.js') })), undefined)
+  assert.equal(guard(exec('write_file', { path: path.join(project, 'deep', 'nested', 'b.js') })), undefined)
+})
+
+test('denies writing a path outside every root', () => {
+  const reason = guard(exec('edit_file', { path: path.join(base, 'outside', 'a.js') }))
+  assert.match(reason, /只能修改/)
 })
 
 test('denies traversal through a relative path', () => {
   const reason = guard(exec('write_file', { path: '..\\..\\outside.txt' }, assistant))
-  assert.match(reason, /只能修改自己的工作区/)
+  assert.match(reason, /只能修改/)
 })
 
 test('denies delete/move outside roots', () => {
@@ -41,14 +51,13 @@ test('read tools are not blocked', () => {
   assert.equal(guard(exec('read_file', { path: path.join(base, 'x') })), undefined)
 })
 
-test('non-chief session is not guarded', () => {
-  const chiefGuard = createFsGuard({ assistantWorkspace: assistant, homeDir: home, isChief: () => false })
-  assert.equal(chiefGuard(exec('write_file', { path: path.join(base, 'outside.txt') })), undefined)
-})
-
-test('chief session is guarded', () => {
-  const chiefGuard = createFsGuard({ assistantWorkspace: assistant, homeDir: home, isChief: () => true })
-  assert.match(chiefGuard(exec('write_file', { path: path.join(base, 'outside.txt') })), /只能修改自己的工作区/)
+test('guard applies to non-chief sessions too (no isChief bypass)', () => {
+  const nonChief = {
+    name: 'write_file',
+    arguments: { path: path.join(base, 'outside.txt') },
+    agent: { session: { header: { cwd: base, agentPreset: 'subagent' } } },
+  }
+  assert.match(guard(nonChief), /只能修改/)
 })
 
 test.after(() => fs.rmSync(base, { recursive: true, force: true }))

@@ -111,8 +111,11 @@ describe('computer-use overlay and extra root', () => {
   // reference fails prompt assembly, so the shipped personas must stay clean.
   // Only value lines count: YAML comments never reach the model, and those
   // comments name the removed variable on purpose.
+  // `personal_core_identity` is registered by the personal-core plugin the chief
+  // preset mounts beside its persona; the variable is empty outside the assistant
+  // workspace, but it must exist or prompt assembly fails.
   it('references only the prompt variables the agent loop registers', async () => {
-    const registered = ['provider', 'model']
+    const registered = ['provider', 'model', 'personal_core_identity']
     for (const file of [BUILT_OVERLAY, COMPOSITION]) {
       const values = (await readFile(file, 'utf8'))
         .split('\n')

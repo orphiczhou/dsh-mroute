@@ -936,12 +936,21 @@ export class HistoryCleaner {
   }
 }
 
-/** Roots the ball's history shows: the workspace itself, an ordinary preset, not a subagent. */
+/**
+ * Agent preset the ball mints new conversations with, and the only preset its history lists.
+ *
+ * Legacy `computer-use` ball sessions stay on disk and keep their own preset when resumed
+ * through the saved-session pointer, but they no longer enter the default list: the ball is a
+ * commander now, and mixing the two modes in one history is what P2.2 removes.
+ */
+export const ORB_AGENT_PRESET = 'chief'
+
+/** Roots the ball's history shows: the workspace itself, the ball preset, not a subagent. */
 export function isOrbRoot(row: HistorySessionRow, workspace: string): boolean {
   if (row.origin === 'subagent') return false
   if (typeof row.cwd !== 'string' || resolve(row.cwd) !== resolve(workspace)) return false
   const preset = row.projections?.values?.agentPreset
-  return preset === undefined || preset === 'computer-use'
+  return preset === undefined || preset === ORB_AGENT_PRESET
 }
 
 /** Image ids carried by structured ImageBlocks in persisted events. */

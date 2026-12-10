@@ -56,7 +56,7 @@ describe('Computer Use services', () => {
     })
   })
 
-  it('pins Computer Use and standard sessions under dsh_orb, including later subdirectories', () => {
+  it('pins commander, legacy Computer Use, and standard sessions under dsh_orb, including later subdirectories', () => {
     const pins = join(home, 'pins')
     mkdirSync(pins, { recursive: true })
     const store = new ProfileStore(pins)
@@ -84,6 +84,7 @@ describe('Computer Use services', () => {
     }
     const stop = watchOrbPermissions(ctx, store)
     const emit = (session: Session) => { created?.(session) }
+    emit({ header: { cwd: orb, agentPreset: 'chief' } })
     emit({ header: { cwd: orb, agentPreset: 'computer-use' } })
     emit({ header: { cwd: join(orb, 'job'), agentPreset: 'standard' } })
     emit({ header: { cwd: `${orb}-extra`, agentPreset: 'computer-use' } })
@@ -91,6 +92,7 @@ describe('Computer Use services', () => {
     emit({ header: { cwd: orb, agentPreset: 'code_agent' } })
     emit({ header: { agentPreset: 'computer-use' } })
     assert.deepEqual(pinned, [
+      { preset: 'workspace-write', cwd: orb, agent: 'chief' },
       { preset: 'workspace-write', cwd: orb, agent: 'computer-use' },
       { preset: 'workspace-write', cwd: join(orb, 'job'), agent: 'standard' },
     ])
@@ -100,7 +102,7 @@ describe('Computer Use services', () => {
     assert.equal(pinned.at(-1)?.preset, 'read-only')
     stop()
     emit({ header: { cwd: orb, agentPreset: 'computer-use' } })
-    assert.equal(pinned.length, 3)
+    assert.equal(pinned.length, 4)
   })
 
   it('pins the current custom workspace and leaves the shipped default alone', () => {

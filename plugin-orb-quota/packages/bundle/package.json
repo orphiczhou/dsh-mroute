@@ -1,8 +1,8 @@
 {
   "name": "dsh-orb-quota",
-  "version": "0.2.1-quota.1",
+  "version": "0.2.1-quota.2",
   "type": "module",
-  "description": "Installable Orb bundle (multi-quota fork). Inserts the Computer Use preset and the floating-ball host with multi-channel quota display.",
+  "description": "Installable Orb bundle (multi-quota fork). Inserts the chief (指挥官) preset and the floating-ball host with multi-channel quota display.",
   "keywords": [
     "dsh",
     "deepseek-harness",

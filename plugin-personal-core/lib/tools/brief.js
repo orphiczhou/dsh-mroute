@@ -3,8 +3,9 @@
  * 只读本插件文件，不调任何 HTTP 或其他插件工具。
  */
 import { line, errorMessage } from '../format.js'
+import { verifyPersona } from '../persona.js'
 
-export function createBriefTool({ config, projects, memory }) {
+export function createBriefTool({ config, projects, memory, homeDir }) {
   return {
     name: 'assistant_brief',
     description:
@@ -36,6 +37,19 @@ export function createBriefTool({ config, projects, memory }) {
         } catch {
           stats = { total: 0, verified: 0, candidate: 0, user: 0, project: 0, bad_lines: 0 }
         }
+        // P4-F 接线：人设漂移只读一行（不重写、不阻断）。
+        let personaLine = '人设文件：未核验'
+        try {
+          if (typeof homeDir === 'string' && homeDir !== '') {
+            const state = verifyPersona(homeDir)
+            if (state.drift) personaLine = `人设文件：已改动（${state.changed_files?.length ?? 0} 处）`
+            else if (state.baseline_missing) personaLine = '人设文件：未建立基线'
+            else if (state.missing_files?.length) personaLine = `人设文件：缺失（${state.missing_files.length} 个）`
+            else personaLine = '人设文件：正常'
+          }
+        } catch {
+          /* 保持「未核验」 */
+        }
         return line(
           `（assistant_brief · ${local}）`,
           '',
@@ -54,6 +68,7 @@ export function createBriefTool({ config, projects, memory }) {
           '',
           `记忆：共 ${stats.total} 条（已确认 ${stats.verified} · 候选 ${stats.candidate}；用户级 ${stats.user} · 项目级 ${stats.project}）` +
             (stats.bad_lines ? `；坏行 ${stats.bad_lines} 条已跳过` : ''),
+          personaLine,
           '',
           '资源提示：派发前可查 mroute_dispatch_plan；额度可查 quota_refresh；LAN 用 lan_status 面板/工具。',
         )

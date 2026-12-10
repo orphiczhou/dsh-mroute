@@ -179,7 +179,7 @@ function fixture(): {
       ...session.origin === undefined ? {} : { origin: session.origin },
       cwd: session.cwd,
       blank: session.blank === true,
-      projections: { values: { agentPreset: session.preset ?? 'computer-use' } },
+      projections: { values: { agentPreset: session.preset ?? 'chief' } },
     }))
   }
 
@@ -480,7 +480,7 @@ describe('history retention', () => {
         ...session.parent === undefined ? {} : { parentSessionId: session.parent },
         ...session.origin === undefined ? {} : { origin: session.origin },
         cwd: session.cwd,
-        projections: { values: { agentPreset: session.preset ?? 'computer-use' } },
+        projections: { values: { agentPreset: session.preset ?? 'chief' } },
       })),
       isAttached: () => false,
       workspaceSafety: async () => ({ pinned: [], archived: [...case_.archived] }),
@@ -612,10 +612,14 @@ describe('history retention', () => {
     case_.setCurrent('blank-current')
     // A standard-preset conversation in the same directory is not the ball's to remove.
     case_.add({ id: 'standard-blank', updatedAt: NOW - 3 * DAY, blank: true, preset: 'standard' })
+    // Neither is a legacy Computer Use empty: P2.2 stops the ball from minting them, and the
+    // sweep must not touch conversations whose preset it no longer owns.
+    case_.add({ id: 'legacy-blank', updatedAt: NOW - 3 * DAY, blank: true, preset: 'computer-use' })
 
     const swept = await case_.cleaner.sweepBlanks()
     assert.equal(swept, 2, 'the two stale empties are gone, and nothing else')
     assert.deepEqual(case_.trashed.map((path) => basename(path)).sort(), ['blank-junk', 'blank-older'])
+    assert.equal(case_.trashed.some((path) => basename(path).includes('legacy-blank')), false)
     assert.equal(existsSync(join(case_.sessionsRoot, 'proj-1', junk.id)), false)
     assert.equal(existsSync(join(case_.sessionsRoot, 'proj-2', older.id)), false)
     assert.equal(existsSync(join(case_.sessionsRoot, 'proj-3', talked.id)), true, 'a conversation with a turn stays')

@@ -35,8 +35,17 @@ contextBridge.exposeInMainWorld('dshOrb', {
   requestHistory() {
     ipcRenderer.send('orb:history')
   },
+  requestStaff() {
+    return ipcRenderer.invoke('orb:staff-state')
+  },
   openSession(id) {
     ipcRenderer.send('orb:open', id)
+  },
+  voiceStart() {
+    return ipcRenderer.invoke('orb:voice-http-start')
+  },
+  voiceStop() {
+    return ipcRenderer.invoke('orb:voice-http-stop')
   },
   openAgent(id) {
     ipcRenderer.send('orb:agent-open', id)
@@ -82,6 +91,9 @@ contextBridge.exposeInMainWorld('dshOrb', {
   },
   copy(text) {
     ipcRenderer.send('orb:copy', text)
+  },
+  readClipboard() {
+    return ipcRenderer.invoke('orb:read-clipboard')
   },
   openMenu() {
     return ipcRenderer.invoke('orb:menu')
