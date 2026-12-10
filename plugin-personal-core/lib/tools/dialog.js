@@ -298,6 +298,27 @@ async function readEventsFor(ctx, sessionId, { limit }) {
   return { source: 'controller', events }
 }
 
+/** 返回仍在等待人工回答的 ask_user_question callId；没有则 null。 */
+export function pendingAskOf(events) {
+  const resolved = new Set()
+  for (const event of events) {
+    if (event?.type !== 'tool/result') continue
+    const data = recordOf(event.data) ?? {}
+    const message = recordOf(data.message) ?? {}
+    const callId = cleanString(message.toolCallId) || cleanString(recordOf(message.source)?.callId)
+    if (callId) resolved.add(callId)
+  }
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'tool/call') continue
+    const data = recordOf(event.data) ?? {}
+    if (cleanString(data.name) !== 'ask_user_question') continue
+    const callId = cleanString(data.callId)
+    if (callId && !resolved.has(callId)) return callId
+  }
+  return null
+}
+
 function auditFileOf(homeDir) {
   return path.join(personalCoreDir(homeDir), 'audit', 'session-send.jsonl')
 }
@@ -533,6 +554,16 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
       }
       const rate = limiter.record(target.id)
 
+      // 目标若正卡在人工回答（ask_user_question），消息只会排队；把这个状态如实透出，
+      // 避免把 delivered 误读成“已执行”（P7.4 实测：第 2 轮卡点即此）。
+      let waitingInput = null
+      try {
+        const snapshot = await readEventsFor(ctx, target.id, { limit: 120 })
+        waitingInput = pendingAskOf(Array.isArray(snapshot.events) ? snapshot.events.slice(-240) : [])
+      } catch {
+        waitingInput = null
+      }
+
       const auditFile = auditFileOf(homeDir)
       let auditOk = true
       let auditError = ''
@@ -558,6 +589,12 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
         request_id: requestId,
         marker: finalText.split('\n')[0],
         text_len: Array.from(finalText).length,
+        ...(waitingInput === null
+          ? {}
+          : {
+              target_waiting_input: true,
+              note: '目标会话正在等待人工回答（ask_user_question）；本消息已排队，需对方回答后才会处理，不代表已执行',
+            }),
         rate: { used: rate.used, max: rate.max, window_sec: RATE_WINDOW_MS / 1000 },
         audit: { file: auditFile, ok: auditOk, ...(auditError ? { error: auditError } : {}) },
       }

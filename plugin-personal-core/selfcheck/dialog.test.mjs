@@ -18,6 +18,7 @@ import {
   clipText,
   buildSendText,
   readDialogConfig,
+  pendingAskOf,
   DialogError,
   MAX_MESSAGE_TEXT_CHARS,
   MAX_SEND_TEXT_CHARS,
@@ -408,4 +409,17 @@ test('dialog pure: messagesFromEvents 只保留用户/助手文本，且 limit �
   assert.deepEqual(messages.map((message) => message.text), ['第二问', '第二答'])
   assert.equal(messagesFromEvents([], { limit: 3 }).length, 0)
   assert.equal(messagesFromEvents(null).length, 0)
+})
+
+test('dialog pure: pendingAskOf 识别未回答的 ask_user_question，已回答或普通工具返回 null', () => {
+  const ask = (callId) => ({ type: 'tool/call', data: { callId, name: 'ask_user_question', arguments: '{}' } })
+  const done = (callId) => ({
+    type: 'tool/result',
+    data: { message: { role: 'tool', toolCallId: callId, content: [] } },
+  })
+  assert.equal(pendingAskOf([]), null)
+  assert.equal(pendingAskOf([{ type: 'tool/call', data: { callId: 'c1', name: 'assistant_session_read' } }]), null)
+  assert.equal(pendingAskOf([ask('c2')]), 'c2')
+  assert.equal(pendingAskOf([ask('c2'), done('c2')]), null)
+  assert.equal(pendingAskOf([done('c2'), ask('c3')]), 'c3')
 })

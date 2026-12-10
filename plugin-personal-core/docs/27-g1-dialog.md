@@ -389,4 +389,34 @@ session_bridge_peers:
 - `session_send_allow_workspaces` / `session_bridge_peers` 两个配置字段保留定义但标记 deprecated，代码不读、设置页不再渲染；旧配置值不影响行为。
 - 测试：跨工作区投递直接放行、无 cwd 也可投递、同名标题 E_AMBIGUOUS；`selfcheck` **248/248**，`check` exit 0，parity `diff: []`，双树 `0.9.18-p7.4`。
 
-未完成（下一步）：跨区结构规则（落点必须是目标工作区第一层会话；可复用现有根或新建根；禁止在任何现有根下建子会话；未登记工作区拒绝；新建根的默认 preset 兜底 A→B→C）与桥接即时唤醒（`mode:'queue'` 延迟不可预期）。
+未完成（下一步）：跨区结构规则（落点必须是目标工作区第一层会话；可复用现有根或新建根；禁止在任何现有根下建子会话；未登记工作区拒绝）与桥接即时唤醒（`mode:'queue'` 延迟不可预期）。
+
+> 2026-12-11 用户更正：**区域不绑定 preset**。preset 由「任务性质」决定，区域只决定落点；复用现有根的前提是该根的 preset 与任务匹配，不匹配就新建根。不再做「工作区→默认 preset」兜底映射（原 A→B→C 作废）。
+
+## P7.4 实测：双向多轮验收（2026-12-11 07:40–07:43，0.9.18-p7.4）
+
+四轮全部通过：
+
+| 轮 | 方向 / 动作 | 证据 |
+|---|---|---|
+| R1 | lead → 参谋长：读第三方冷会话 | 回执 `P74-READ-OK`；`source=controller`、标题「推进 dsh-harness-rsi POC 验证」、`cwd=D:\Codes\RSI`、首行原文一致 |
+| R2 | 参谋长 → RSI 冷会话：真写 | 回执 `P74-WRITE-OK`、`request_id 26fccfc1…`；**独立复核**目标会话日志：`user/message` 2026-12-10T23:39:33Z 原文「【P74-WRITE-TEST】…」，且该会话 agent 于 23:39:44Z 起床回复 |
+| R3 | lead → 参谋长：只读连续验证（nonce `P74-R3-7Q2N`） | 回执核对最后一条 assistant 前 20 字、总消息数 17，与本地读取一致 |
+| R4 | lead → 参谋长：连续性校验（nonce `P74-R4-K9X4`） | 正确复述 R3 标记与计数（17），并重读同一会话首 10 字一致 |
+
+**卡点复盘**：R2 曾停在参谋长的 `ask_user_question`（跨项目写入要人工确认），会话日志可见 `inbox/spliced` 已入队、但回合挂起；用户在参谋长窗口点「允许」后立即执行并回执。⇒ **`delivered=true` 只代表消息入队，不代表目标已处理**。
+
+## P7.4.1：投递状态如实透出（0.9.19-p7.4.1，2026-12-11）
+
+- `lib/tools/dialog.js` 新增纯函数 `pendingAskOf(events)`：扫描最近事件，找**未回答**的 `ask_user_question`（`tool/call` 有、无对应 `tool/result`）。
+- `assistant_session_send` 在真投递后检查目标会话；命中时返回追加字段：
+
+  ```json
+  { "target_waiting_input": true,
+    "note": "目标会话正在等待人工回答（ask_user_question）；本消息已排队，需对方回答后才会处理，不代表已执行" }
+  ```
+
+  未命中时不发这些键（不改变原有返回形状）。
+- 测试：`selfcheck/dialog.test.mjs` 新增纯函数用例（未回答→callId；已回答/普通工具→null）；`dialog` 19/19，全量 **249/249**；`check` exit 0；parity `diff: []`、双树 `0.9.19-p7.4.1`。
+- 边界：只识别 `ask_user_question`；不改变入队/唤醒语义（即时唤醒仍待下一轮）。
+
