@@ -47,6 +47,13 @@ test('denies delete/move outside roots', () => {
   assert.ok(guard(exec('move_file', { from: path.join(assistant, 'a'), to: path.join(base, 'b') })))
 })
 
+test('denies the current write/edit tool names too (2026-12-11 audit regression)', () => {
+  // 旧 WRITE_TOOL_NAMES 只有 write_file/edit_file 形态，现行 write/edit 直接放行。
+  assert.match(guard(exec('write', { file_path: path.join(base, 'outside.txt'), content: 'x' })), /只能修改/)
+  assert.match(guard(exec('edit', { file_path: path.join(base, 'outside2.txt'), old_string: 'a', new_string: 'b' })), /只能修改/)
+  assert.equal(guard(exec('write', { file_path: path.join(assistant, 'ok.md'), content: 'x' })), undefined)
+})
+
 test('read tools are not blocked', () => {
   assert.equal(guard(exec('read_file', { path: path.join(base, 'x') })), undefined)
 })

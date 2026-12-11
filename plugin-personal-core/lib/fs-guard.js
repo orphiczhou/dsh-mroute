@@ -9,6 +9,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const WRITE_TOOL_NAMES = new Set([
+  // 现行 DSH 工具名（2026-12-11 审计补：旧集合只有 *_file 形态，write/edit 根本没被拦住）。
+  'write',
+  'edit',
+  'multi_edit',
   'write_file',
   'write_files',
   'edit_file',
