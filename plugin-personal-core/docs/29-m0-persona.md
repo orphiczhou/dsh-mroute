@@ -101,3 +101,5 @@ M0 记忆里有 **Agent World API Key 明文**（`agent-world-…`）与两条 `
   - 「同 query 不同时间首条不同」经复核**不是排序 bug**：13:04 与 19:49 两次调用之间记忆库在 17:15 重新导入（155→453 分块），条目集合已变；同库同快照下 `limit=10/20` 首条一致（`m0-3e73e30526fc`），排序为 `score→updated_at→id` 确定性排序。
   - 开场预算复核：`boot` 实测 6001 字符 / 348 行（6000 生效）；参谋长目测的 1.2–1.5 万字符是 token 视觉误差。
   - 联调实跳：`probe-a.txt`（指纹 `1b50f4cdfa08`）、`probe-b.txt`（指纹 `332d548deb88`）两跳均由同一值守会话 `3d4b3be8…` 接收并回报；`assistant_watch status` 报 running、`notified=1`、per_watcher `p79-joint=2`。
+
+- **联调反馈落地（0.9.27-p7.9.2）**：ssistant_watch op=add 未指定 interval_sec 时，返回 note 回显「未指定 interval_sec，按默认 300s（最小 60s，实际 Ns）」；显式指定时回显实际间隔。测试覆盖默认 300s 回显（selfcheck 265/265）。

@@ -173,11 +173,16 @@ function opAdd(state, args) {
     fail('E_WATCH_PARAM', errorMessage(error))
   }
   state.event('watcher.add', { id: watcher.id, kind: watcher.kind, updated: !created })
+  const intervalNote = args?.interval_sec === undefined
+    ? `未指定 interval_sec，按默认 300s（最小 60s，实际 ${effectiveIntervalSec(watcher)}s）`
+    : `巡检间隔 ${effectiveIntervalSec(watcher)}s`
   return {
     ok: true,
     created,
     watcher,
-    note: created ? '已新增；下一个 60s 心跳开始巡检' : '同 id 已存在，已覆盖定义（保留运行态字段）',
+    note: created
+      ? `已新增；${intervalNote}；下一个 60s 心跳开始巡检`
+      : `同 id 已存在，已覆盖定义（保留运行态字段）；${intervalNote}`,
   }
 }
 

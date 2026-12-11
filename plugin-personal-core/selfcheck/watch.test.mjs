@@ -489,6 +489,12 @@ test('assistant_watch：add/list/disable/enable/remove + run_once 不唤醒', as
   assert.equal(added.ok, true)
   assert.equal(added.created, true)
 
+  // 联调反馈：未指定间隔时要回显默认值（避免「以为 60s、其实 300s」的误判）。
+  const defaulted = await tool.execute({ op: 'add', id: 'defaulted', kind: 'job-failed' })
+  assert.equal(defaulted.watcher.interval_sec, 300)
+  assert.match(defaulted.note, /默认 300s/)
+  assert.equal((await tool.execute({ op: 'remove', id: 'defaulted' })).ok, true)
+
   const listed = await tool.execute({ op: 'list' })
   assert.equal(listed.count, 1)
   assert.equal(listed.watchers[0].id, 'jobs')
