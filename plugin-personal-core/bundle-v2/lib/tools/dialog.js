@@ -10,8 +10,11 @@
  *
  * 宿主 API 形状（实测证据，见 docs/27-g1-dialog.md §宿主证据）：
  * - `ctx.sessionController.list({}, signal)` → 数组或 `{items}`，标题在 `projections.values.title`；
- * - `ctx.sessionController.prompt({requestId,sessionId,mode:'queue',content:[{type:'text',text}],clientTimeZone}, signal)`
- *   → `{accepted:true}`（本仓 dist/host/index.js:38901-38910 生产调用同形）；
+ * - `ctx.sessionController.prompt({requestId,sessionId,mode,content:[{type:'text',text}],clientTimeZone}, signal)`
+ *   → `{accepted:true}`；`mode` 由目标被动状态决定（P7.5a 即时唤醒）：
+ *   `ctx.sessionController.state({sessionId}, signal)` 返回 `{running,pendingInput,...}`，
+ *   running 或有待人工输入 → `steer`（插下一步），否则 `queue`（followup，空闲即时唤醒）；
+ *   生产调用同形（本仓 dist/host/index.js）；
  * - 事件：优先活会话 `ctx.sessions.get(id).snapshotEvents()`，冷会话回落
  *   `ctx.sessionController.events({address:{kind:'session',sessionId}, maxMessages}, signal)`。
  */
@@ -527,6 +530,19 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
       if (!svc || typeof svc.prompt !== 'function') {
         fail('E_SERVICE', '宿主 sessionController.prompt 不可用', '当前 build 无法投递会话消息')
       }
+      // P7.5a 即时唤醒：先读目标被动状态再选投递模式。
+      // - idle（未运行、无待人工输入）→ queue：agent.followup(...,wakeup=true) 会唤醒空闲驱动，下一回合即时处理；
+      // - running 或正在等待 ask_user_question/approval → steer：agent.steer(...,wakeup=true) 插到下一步，
+      //   不必等整个回合结束（queue 只在回合边界 flush，忙时曾延迟数小时，见 docs/27）。
+      let targetState = null
+      try {
+        if (typeof svc.state === 'function') targetState = await svc.state({ sessionId: target.id }, signalOf(exec))
+      } catch {
+        targetState = null
+      }
+      const pendingInput = Array.isArray(targetState?.pendingInput) ? targetState.pendingInput : []
+      const targetRunning = targetState?.running === true
+      const deliveryMode = targetRunning || pendingInput.length > 0 ? 'steer' : 'queue'
       const requestId = randomUUID()
       let clientTimeZone
       try {
@@ -540,7 +556,7 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
           {
             requestId,
             sessionId: target.id,
-            mode: 'queue',
+            mode: deliveryMode,
             content: [{ type: 'text', text: finalText }],
             ...(clientTimeZone ? { clientTimeZone } : {}),
           },
@@ -554,8 +570,8 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
       }
       const rate = limiter.record(target.id)
 
-      // 目标若正卡在人工回答（ask_user_question），消息只会排队；把这个状态如实透出，
-      // 避免把 delivered 误读成“已执行”（P7.4 实测：第 2 轮卡点即此）。
+      // 目标若正卡在人工回答（ask_user_question），消息会以 steer 插入下一节点，
+      // 但仍需对方回答后才继续；把这个状态如实透出，避免把 delivered 误读成“已执行”。
       let waitingInput = null
       try {
         const snapshot = await readEventsFor(ctx, target.id, { limit: 120 })
@@ -573,6 +589,9 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
           source_session: sourceSession,
           target_session: target.id,
           target_cwd: target.cwd,
+          delivery_mode: deliveryMode,
+          target_running: targetRunning,
+          target_pending_input: pendingInput,
           text_sha256: crypto.createHash('sha256').update(finalText, 'utf8').digest('hex'),
           text_len: Array.from(finalText).length,
         })
@@ -589,11 +608,20 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
         request_id: requestId,
         marker: finalText.split('\n')[0],
         text_len: Array.from(finalText).length,
+        delivery: {
+          mode: deliveryMode,
+          target_running: targetRunning,
+          target_pending_input: pendingInput,
+          note:
+            deliveryMode === 'queue'
+              ? '目标空闲：以 queue（followup）投递，会即时唤醒下一回合'
+              : '目标忙或等待人工输入：以 steer 插入下一步，避免只在回合边界排队',
+        },
         ...(waitingInput === null
           ? {}
           : {
               target_waiting_input: true,
-              note: '目标会话正在等待人工回答（ask_user_question）；本消息已排队，需对方回答后才会处理，不代表已执行',
+              note: '目标会话正在等待人工回答（ask_user_question）；本消息已插入下一步，需对方回答后才继续，不代表已执行',
             }),
         rate: { used: rate.used, max: rate.max, window_sec: RATE_WINDOW_MS / 1000 },
         audit: { file: auditFile, ok: auditOk, ...(auditError ? { error: auditError } : {}) },

@@ -64,13 +64,19 @@ const TARGET_EVENTS = [
   { type: 'turn/start', seq: 8, time: 1750000007000, data: {} },
 ]
 
-function makeCtx({ sessions = SESSIONS, liveEvents = TARGET_EVENTS, promptImpl } = {}) {
+function makeCtx({ sessions = SESSIONS, liveEvents = TARGET_EVENTS, promptImpl, state, stateImpl } = {}) {
   const promptCalls = []
   const eventCalls = []
+  const stateCalls = []
   const ctx = {
     sessionController: {
       async list() {
         return { items: sessions }
+      },
+      async state(request, signal) {
+        stateCalls.push({ request, signal })
+        if (stateImpl) return stateImpl(request)
+        return state ?? { active: true, running: false, pendingInput: [] }
       },
       async events(request) {
         eventCalls.push(request)
@@ -95,7 +101,7 @@ function makeCtx({ sessions = SESSIONS, liveEvents = TARGET_EVENTS, promptImpl }
       },
     },
   }
-  return { ctx, promptCalls, eventCalls }
+  return { ctx, promptCalls, eventCalls, stateCalls }
 }
 
 function makeTools({ ctx, config = makeConfig(), homeDir }) {
@@ -249,6 +255,77 @@ test('dialog send: 用户确认后真投递，文本带强制标记，prompt 形
   assert.equal(request.content[0].text.split('\n')[0], `【来自参谋长会话 ${SOURCE_SESSION}，代用户转达，非用户本人输入】`)
   assert.equal(result.marker, request.content[0].text.split('\n')[0])
   assert.equal(result.text_len, Array.from(request.content[0].text).length)
+  assert.deepEqual(result.delivery.mode, 'queue')
+  assert.equal(result.delivery.target_running, false)
+  assert.deepEqual(result.delivery.target_pending_input, [])
+})
+
+test('dialog send: 目标 running 时改用 steer（插下一步，不等回合结束）', async (t) => {
+  const homeDir = tempHome(t)
+  const { ctx, promptCalls, stateCalls } = makeCtx({ state: { active: true, running: true, pendingInput: [] } })
+  const { sendTool } = makeTools({ ctx, homeDir })
+  const result = await sendTool.execute(
+    { session_id: 'S-target', text: '插话', dry_run: false, confirmed_by_user: true },
+    EXEC,
+  )
+  assert.equal(result.delivered, true)
+  assert.equal(stateCalls.length, 1)
+  assert.deepEqual(stateCalls[0].request, { sessionId: 'S-target' })
+  assert.equal(promptCalls[0].request.mode, 'steer')
+  assert.equal(result.delivery.mode, 'steer')
+  assert.equal(result.delivery.target_running, true)
+})
+
+test('dialog send: 目标等待人工输入时也走 steer，并保留 waiting_input 提示', async (t) => {
+  const homeDir = tempHome(t)
+  const { ctx, promptCalls } = makeCtx({
+    state: { active: true, running: false, pendingInput: ['question'] },
+    liveEvents: [
+      ...TARGET_EVENTS,
+      {
+        type: 'tool/call',
+        seq: 9,
+        time: 1750000008000,
+        data: {
+          callId: 'q1',
+          name: 'ask_user_question',
+          arguments: {
+            questions: [
+              {
+                id: 'approval-1',
+                header: '确认',
+                question: '继续吗？',
+                options: [{ label: '继续' }, { label: '停止' }],
+              },
+            ],
+          },
+        },
+      },
+    ],
+  })
+  const { sendTool } = makeTools({ ctx, homeDir })
+  const result = await sendTool.execute(
+    { session_id: 'S-target', text: 'x', dry_run: false, confirmed_by_user: true },
+    EXEC,
+  )
+  assert.equal(promptCalls[0].request.mode, 'steer')
+  assert.equal(result.target_waiting_input, true)
+})
+
+test('dialog send: state 读取失败时回落 queue（不阻断投递）', async (t) => {
+  const homeDir = tempHome(t)
+  const { ctx, promptCalls } = makeCtx({
+    stateImpl: async () => {
+      throw new Error('state unavailable')
+    },
+  })
+  const { sendTool } = makeTools({ ctx, homeDir })
+  const result = await sendTool.execute(
+    { session_id: 'S-target', text: 'x', dry_run: false, confirmed_by_user: true },
+    EXEC,
+  )
+  assert.equal(result.delivered, true)
+  assert.equal(promptCalls[0].request.mode, 'queue')
 })
 
 test('dialog send: 跨工作区无需白名单，直接放行', async (t) => {

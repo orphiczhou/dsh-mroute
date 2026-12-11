@@ -421,3 +421,26 @@ session_bridge_peers:
 - 边界：只识别 `ask_user_question`；不改变入队/唤醒语义（即时唤醒仍待下一轮）。
 - **队列延迟实测（2026-12-11 07:55，参谋长回报）**：第2轮写侧指令 `request_id 56ab96b3` 于 01:30:33 投递入队，对方直到 **07:39:33** 才处理并写入目标（约 6 小时）。这是 `mode:'queue'` 的典型行为：**入队消息要等目标会话的下一个回合边界才被 flush**，不能当作实时对话通道；即时唤醒作为下一轮修复项。
 
+## P7.5a：即时唤醒（0.9.20-p7.5，2026-12-11）
+
+宿主机制（源码证据）：
+- `dsh-api-session-controller/lib/index.js:889` 的 `prompt()`：L932-933 `if (request.mode === 'steer') agent.steer(message); else agent.followup(message);`
+- `dsh-agent-loop/lib/index.js:579-584`：`followup = send(...,'next-turn',true)`、`steer = send(...,'next-step',true)`，二者都带 `wakeup=true → wakeDriver`。⇒ **idle 时 queue 本身就会即时唤醒**；R2 的 6 小时延迟是目标卡在 `ask_user_question`，不是 queue 不唤醒。忙时 queue 才要等回合边界。
+
+改法：
+- 真投递前 `sessionController.state({sessionId})` 读被动状态；`running===true` 或 `pendingInput.length>0` → `mode:'steer'`（插下一步），否则 `mode:'queue'`（followup）；state 读取失败回落 queue，不阻断投递。
+- 返回与审计新增：`delivery:{mode,target_running,target_pending_input,note}`，审计行含 `delivery_mode/target_running/target_pending_input`。
+- 防误读：`delivered=true` 仍只代表宿主接收；等待人工输入时另给 `target_waiting_input:true`。
+
+测试：
+- `selfcheck/dialog.test.mjs` 新增 3 例（running→steer；pendingInput→steer + waiting_input；state 失败回落 queue），`dialog 22/22`、全量 **252/252**、`check` exit 0、parity `diff: []`、双树 `0.9.20-p7.5`。
+
+真机（2026-12-11 08:17–08:22，目标 `session-44f00fa7` 参谋长，空闲/忙碌两种状态）：
+
+| 场景 | 证据 |
+|---|---|
+| idle 唤醒 | 08:17:43 投递 `queue` → 08:17:52 回复 `P75-A-081749`（≈9s）；返回 `delivery.target_running=false` |
+| 忙时插话 | 08:20:30 投递 8 次读取长任务 → 08:21:1x `state.running=true` → 08:21:16 投递 `steer` → 回合内 08:21:55 回复 `P75-STEER2-OK` 并继续收尾；对方自述「本轮共读 4 次（3 个上下文干扰弹出，说明我的回合内消息确实能插进来）」 |
+
+边界：目标卡在 `ask_user_question` 时，`steer` 已插到下一步但仍要人工回答后才继续（消息不丢，不重复）；跨区派活结构规则（P7.5b）仍待做。
+
