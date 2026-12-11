@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ensurePersonaFiles, setPersonaReadonly, readPersona, buildIdentityBlock, buildFocusBlock, buildMemoryBlock } from '../lib/persona.js'
+import { ensurePersonaFiles, setPersonaReadonly, readPersona, buildIdentityBlock, buildFocusBlock, buildMemoryBlock, buildOperatingBlock } from '../lib/persona.js'
 import { createBriefTool } from '../lib/tools/brief.js'
 import { ProjectStore } from '../lib/projects.js'
 import { MemoryStore } from '../lib/memory.js'
@@ -52,6 +52,20 @@ test('persona: 非参谋长会话返回空串', () => {
   assert.equal(buildIdentityBlock(other, CONFIG, home), '')
   assert.equal(buildFocusBlock(other, CONFIG, projects), '')
   assert.equal(buildMemoryBlock(other, CONFIG, memory, projects, new Map()), '')
+  assert.equal(buildOperatingBlock(other, CONFIG, home), '')
+})
+
+test('persona: OPERATING.md 工作规则块（参谋长会话注入，含 M0 移植内容）', () => {
+  const home = tempHome()
+  ensurePersonaFiles(home, null)
+  fs.writeFileSync(
+    path.join(personaDir(home), 'OPERATING.md'),
+    '# OPERATING\n\n## 记忆纪律\n- 写下来，不要「心里记着」。\n',
+    'utf8',
+  )
+  const block = buildOperatingBlock(contextWithCwd('D:\\DSH助理'), CONFIG, home)
+  assert.match(block, /^## 工作规则/)
+  assert.match(block, /写下来/)
 })
 
 test('persona: 参谋长身份块包含三段（大小写无关路径匹配）', () => {

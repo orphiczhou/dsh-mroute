@@ -54,12 +54,31 @@ const DEFAULT_RELATIONSHIP = [
   '- 出错时先报事实与影响，再给修复方案。',
 ].join('\n')
 
+const DEFAULT_OPERATING = [
+  '# OPERATING',
+  '',
+  '## 开场',
+  '- 记忆与聚焦段已注入；需要更早的事实用 assistant_recall。',
+  '',
+  '## 纪律',
+  '- 写下来，不要「心里记着」。',
+  '- 破坏性动作先问；私密数据永不外泄。',
+  '- 主动巡检用 assistant_watch（默认关闭，需用户开启）。',
+].join('\n')
+
 /** 人格三文件与内置默认正文（文件名 → 默认内容）。 */
 export const PERSONA_FILES = {
   'SOUL.md': DEFAULT_SOUL,
   'IDENTITY.md': DEFAULT_IDENTITY,
   'RELATIONSHIP.md': DEFAULT_RELATIONSHIP,
 }
+
+/**
+ * OPERATING.md（工作规则，M0 AGENTS/TOOLS/HEARTBEAT 移植）。
+ * 独立于 PERSONA_FILES：不参与 hash 基线、不由 ensurePersonaFiles 生成；
+ * 缺文件时回落 DEFAULT_OPERATING，不污染人设三文件语义。
+ */
+export const OPERATING_FILE = 'OPERATING.md'
 
 const PERSONA_FILE_NAMES = Object.keys(PERSONA_FILES)
 const HASH_FILE = 'hash.json'
@@ -375,6 +394,14 @@ export function buildIdentityBlock(context, config, homeDir, workingDirectory) {
     '## 与用户的关系',
     relationship,
   ].join('\n')
+}
+
+/** 参谋长工作规则块（M0 OPERATING.md 移植；非参谋长会话返回 ''）。 */
+export function buildOperatingBlock(context, config, homeDir, workingDirectory) {
+  if (!isAssistantSession(context, config, workingDirectory)) return ''
+  const text = bodyOf(readPersonaFile(homeDir, OPERATING_FILE, DEFAULT_OPERATING))
+  if (!text) return ''
+  return ['## 工作规则', text].join('\n')
 }
 
 /** 参谋长聚焦块（非参谋长会话返回 ''）；workingDirectory 优先于 header.cwd。 */

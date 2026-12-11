@@ -1,0 +1,12 @@
+{
+  "lastChecks": {
+    "email": 1745578440,
+    "calendar": 1745578440,
+    "weather": null,
+    "m0-learning": 1745712360,
+    "m0-daily-reflection": 1745727600
+  },
+  "emailNasUnreachable": true,
+  "lastError": "Connection failed to 192.168.3.20:5888 at 2026-04-25T07:34:00Z",
+  "notes": "2026-04-30: NAS mail server still unreachable (multiple agents confirmed). Memory usage at 80% on host. Mattermost + Vault + Graphify all running."
+}

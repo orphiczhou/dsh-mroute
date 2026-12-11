@@ -22,6 +22,7 @@ import { isAssistantRegion, isRootAgent, isChiefPresetAgent } from './lib/assist
 import {
   ensurePersonaFiles,
   buildIdentityBlock,
+  buildOperatingBlock,
   buildFocusBlock,
   buildMemoryBlock,
   verifyPersona,
@@ -59,7 +60,7 @@ export { Config }
 const PLUGIN_PERSONA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'persona')
 
 /** systemPrompt section 顺序：错开 mroute 116.x，落在高阶工具段之后。 */
-const SECTION_ORDERS = { identity: 8900, focus: 8950, memory: 8970, skills: 8990 }
+const SECTION_ORDERS = { identity: 8900, focus: 8950, operating: 8960, memory: 8970, skills: 8990 }
 
 export async function apply(ctx, config) {
   const logger = ctx.logger ?? { info() {}, warn() {}, error() {} }
@@ -197,6 +198,10 @@ export async function apply(ctx, config) {
     registerPrompt('variable:focus', () =>
       ctx.systemPrompt.variable('personal_core_focus', (context) =>
         buildFocusBlock(context, config, projects, workingDirectory)))
+    // P7.6 工作规则（M0 AGENTS/TOOLS/HEARTBEAT 移植）：与聚焦分开，只参谋长会话注入。
+    registerPrompt('variable:operating', () =>
+      ctx.systemPrompt.variable('personal_core_operating', (context) =>
+        buildOperatingBlock(context, config, homeDir, workingDirectory)))
     registerPrompt('variable:memory', () =>
       ctx.systemPrompt.variable('personal_core_memory', (context) =>
         buildMemoryBlock(context, config, memory, projects, variableCache, workingDirectory)))
@@ -217,6 +222,12 @@ export async function apply(ctx, config) {
         name: 'tool:personal-core:memory',
         order: SECTION_ORDERS.memory,
         text: '{{personal_core_memory}}',
+      }))
+    registerPrompt('section:operating', () =>
+      ctx.systemPrompt.section({
+        name: 'tool:personal-core:operating',
+        order: SECTION_ORDERS.operating,
+        text: '{{personal_core_operating}}',
       }))
     // P4-D 专属技能索引：confirmed 技能列表（空目录时 section 为空被宿主丢弃）。
     registerPrompt('variable:skills', () =>
