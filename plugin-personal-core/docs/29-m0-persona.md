@@ -55,8 +55,23 @@ M0 记忆里有 **Agent World API Key 明文**（`agent-world-…`）与两条 `
 - 临时备份 `memory.jsonl.bak-20261211` 已在核对后删除；原值仍保留在 OpenClaw 主机 M0 工作区。
 - 后续导入外部档案时，先跑同一套密钥扫描再落库。
 
-## 6. 后续可选
+## 6. 记忆模型（2026-12-11 复核与增强）
 
-- 把 M0 的 sqlite 块索引迁成 DSH 记忆检索（当前只迁了文本）。
+**分类**：`scope`（`user` 用户级 / `project` 项目级，项目级挂 `project_id`）× `kind`（`fact|preference|decision|stance`）× `status`（`verified` 进开场记忆 / `candidate` 仅检索可见）。**没有**单独的「人设记忆」类型——身份与工作规则属于 persona 文件（SOUL/IDENTITY/RELATIONSHIP/OPERATING），不进记忆库；用户级记忆即「个人设定/共识」，项目级记忆即「项目上下文」。
+
+**开场记忆 vs 检索**：
+- 开场记忆 = `boot()`：只取 `verified` +（用户级或当前项目），`pinned` 优先、其余按 `updated_at` 降序，按 `memory_boot_chars`（默认 2000）截断。**它不是「10 条/20 条上限」**，而是一段定长文本切片；设置里的「回忆条数上限 `max_recall`」（默认 8，用户改为 20）只作用于 `assistant_recall`。
+- 检索 = `recall()`：对**全部已加载条目**做线性混合打分（0.7 哈希向量 + 0.3 中文 bigram 关键词）× 状态权重（verified 1.0 / candidate 0.6）× 30 天半衰；`limit` 1..20。命中不足 `limit` 时返回实际条数——所以参谋长说「只有 10 条」通常是那次查询恰好命中 10 条或显式传了 `limit=10`，不是配置上限。
+- **覆盖边界**：容量 `maxEntries` 默认 500；超过时 `compact()` 把低分条目搬去 `memory-archive.jsonl`，**归档不参与检索**。当前 453 条（435 M0 + 18 既有），未触发归档。
+
+**本次粒度调整（v0.9.25-p7.7）**：
+- M0 导入从「一文件一条」改为「按小节装箱（目标 ~950 字/块）」：155 → **453 条**，检索命中面显著变宽（`森木叶` 14→20 条即触顶）。
+- `MEMORY.md` 的 32 个精选小节标 `pinned:true`，开场记忆优先展示（不再被随机日更挤掉）。
+- `boot()` 排序加入 pinned 优先；`validEntry` 允许可选布尔 `pinned`；自检 262→**263/263**。
+
+## 7. 后续可选
+
+- 把 M0 的 sqlite 块索引迁成 DSH 记忆检索（当前只迁了文本；rag 检索仍是哈希向量近似）。
 - 每日日志写入路径统一到 `~/.dsh/personal-core/memory/daily/`（当前 M0 日志以记忆条目形式存在）。
 - `assistant_watch` 默认仍关闭；若要让参谋长「主动盯着」，在设置页开 `watch.enabled`。
+- 记忆容量（`maxEntries`）目前写死 500，未做设置项；如需扩到数千条需同时评估 `compact()` 与检索延迟。

@@ -96,6 +96,28 @@ test('memory: boot 只收 verified 且按 scope 过滤 + 截断', () => {
   assert.equal(empty, '')
 })
 
+test('memory: boot pinned 条目优先于 updated_at', () => {
+  const home = tempHome()
+  const store = new MemoryStore(home)
+  const normal = store.remember({ text: '普通事实', scope: 'user', kind: 'fact', confirm: true }).entry
+  store.writeAll([
+    { ...normal, updated_at: '2026-12-11T09:00:00.000Z' },
+    {
+      id: 'm0-pinned',
+      scope: 'user',
+      kind: 'fact',
+      text: '置顶记忆',
+      status: 'verified',
+      pinned: true,
+      created_at: '2020-01-01T00:00:00.000Z',
+      updated_at: '2020-01-01T00:00:00.000Z',
+    },
+  ])
+  const bootText = new MemoryStore(home).boot(null, 2000)
+  assert.ok(bootText.indexOf('置顶记忆') >= 0)
+  assert.ok(bootText.indexOf('置顶记忆') < bootText.indexOf('普通事实'))
+})
+
 test('memory: stats 汇总', () => {
   const home = tempHome()
   const store = new MemoryStore(home)

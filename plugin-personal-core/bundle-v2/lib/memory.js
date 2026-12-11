@@ -228,6 +228,7 @@ function validEntry(e) {
     && typeof e.kind === 'string' && KINDS.includes(e.kind)
     && typeof e.text === 'string' && e.text !== ''
     && typeof e.status === 'string' && ['verified', 'candidate'].includes(e.status)
+    && (e.pinned === undefined || typeof e.pinned === 'boolean')
 }
 
 /** 解析每日日志的一行 bullet：`- 14:03 [kind] text`（标题/空行/非 bullet 跳过）。 */
@@ -366,13 +367,14 @@ export class MemoryStore {
   }
 
   /**
-   * boot 摘要（verified 且 user 或当前项目）；按 updated_at 降序；
+   * boot 摘要（verified 且 user 或当前项目）；pinned 优先，其余按 updated_at 降序；
    * `- [kind] text` 行拼接，超 maxChars 截断加 `…`；无条目返回 ''。
    */
   boot(projectId, maxChars) {
     const rows = this.entries
       .filter((e) => e.status === 'verified' && (e.scope === 'user' || e.project_id === projectId))
-      .sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')))
+      .sort((a, b) => (Number(b.pinned === true) - Number(a.pinned === true))
+        || String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')))
     if (rows.length === 0) return ''
     let text = rows.map((e) => `- [${e.kind}] ${e.text}`).join('\n')
     const cap = Number(maxChars)

@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-personal-core",
-  "version": "0.9.24-p7.6",
+  "version": "0.9.25-p7.7",
   "private": true,
   "description": "Chief-of-staff bundle for DeepSeek Harness: persona, projects, memory, dispatch, floating ball, staff chat, voice.",
   "type": "module",
