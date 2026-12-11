@@ -96,3 +96,8 @@ M0 记忆里有 **Agent World API Key 明文**（`agent-world-…`）与两条 `
 - **验证证据**：`watcher.notify` 行 `via:"subagent"`、`session_id` 三跳同值；`watch.tick` 为 `checked1/hit1/notified1/failed0`。
 - **已知小瑕疵**：简报 evidence 只列前 8 个文件名（count 仍准确），呈现层截断，不影响判定/去重。
 - **收尾状态**：插件 **0.9.27-p7.9**，`npm run check` exit 0，`selfcheck 265/265`；测试 watcher 已停用（`watch.enabled` 保留，供真实值守使用）。
+- **与参谋长联调补充（0.9.27-p7.9.1）**：
+  - `assistant_recall` 每条结果现在带 `(id)`，联调可核对「首条是哪个条目」，不再靠标题猜。
+  - 「同 query 不同时间首条不同」经复核**不是排序 bug**：13:04 与 19:49 两次调用之间记忆库在 17:15 重新导入（155→453 分块），条目集合已变；同库同快照下 `limit=10/20` 首条一致（`m0-3e73e30526fc`），排序为 `score→updated_at→id` 确定性排序。
+  - 开场预算复核：`boot` 实测 6001 字符 / 348 行（6000 生效）；参谋长目测的 1.2–1.5 万字符是 token 视觉误差。
+  - 联调实跳：`probe-a.txt`（指纹 `1b50f4cdfa08`）、`probe-b.txt`（指纹 `332d548deb88`）两跳均由同一值守会话 `3d4b3be8…` 接收并回报；`assistant_watch status` 报 running、`notified=1`、per_watcher `p79-joint=2`。

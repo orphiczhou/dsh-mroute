@@ -151,7 +151,8 @@ export function createRecallTool({ config, projects, memory }) {
       const lines = rows.map((row) => {
         const e = row.entry
         const scopeLabel = e.scope === 'user' ? 'user' : `project:${e.project_id}`
-        return `[${scopeLabel}/${e.kind}/${e.status}] ${e.text}`
+        // 带上条目 id：联调/跨会话核对时「首条是哪个」可直接对照，不靠标题猜。
+        return `[${scopeLabel}/${e.kind}/${e.status}] (${e.id}) ${e.text}`
       })
       return line(`记忆检索「${query}」（${rows.length} 条）：`, ...lines)
     },
