@@ -215,6 +215,39 @@ test('fs-changed：首次只建基线，变更后唤醒一次，无变化不再�
   loop.stop()
 })
 
+test('值守会话复用：sessionController.resolveAgent 解析后 followup，不重复新建', async () => {
+  const home = tmpHome()
+  const resolved = fakeAgent('session-watch-1')
+  const jobs = { list: async () => [{ id: 'j1', status: 'failed' }] }
+  const base = fakeCtx({ agents: [], jobs })
+  const ctx = {
+    get(name) {
+      if (name === 'sessionController') {
+        return { resolveAgent: async (id) => (id === 'session-watch-1' ? { agent: resolved } : { error: { code: 'session/not-found' } }) }
+      }
+      return base.get(name)
+    },
+    logger: base.logger,
+  }
+  const subagents = { startActivation: async () => { throw new Error('不应新建会话') } }
+  const services = { subagents }
+  const ctxWithSub = {
+    get(name) { return name === 'subagents' ? services.subagents : ctx.get(name) },
+    logger: ctx.logger,
+  }
+  const { loop } = makeLoop(ctxWithSub, home)
+  loop.state.setWatchSession('session-watch-1')
+  loop.state.add({ id: 'jobs', kind: 'job-failed', interval_sec: 60, max_per_day: 10 })
+
+  const summary = await loop.tick()
+  assert.equal(summary.notified, 1, JSON.stringify(summary))
+  assert.equal(resolved.calls.length, 1)
+  assert.equal(resolved.calls[0].type, 'followup')
+  const notify = loop.state.readEvents(20).find((e) => e.type === 'watcher.notify')
+  assert.equal(notify.session_id, 'session-watch-1')
+  loop.stop()
+})
+
 test('冷却：同指纹冷却过后会再次提醒', async () => {
   const home = tmpHome()
   const agent = fakeAgent('chief-1')

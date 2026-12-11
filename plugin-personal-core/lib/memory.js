@@ -15,7 +15,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, createHash } from 'node:crypto'
 import { personalCoreDir, memoryFile } from './paths.js'
 import { nowIso } from './format.js'
 
@@ -30,8 +30,8 @@ export const HYBRID_KEYWORD_WEIGHT = 0.3
 export const VECTOR_MATCH_GATE = 0.3
 /** 时间衰减半衰期（天）。 */
 export const DECAY_HALF_LIFE_DAYS = 30
-/** 长期记忆容量缺省值：超出后淘汰到归档。 */
-export const DEFAULT_MAX_ENTRIES = 500
+/** 长期记忆容量缺省值：超出后淘汰到归档（P7.8 起 500→2000，配合分块导入）。 */
+export const DEFAULT_MAX_ENTRIES = 2000
 /** 单日日志上限（字节，UTF-8）。 */
 export const DAILY_MAX_BYTES = 64 * 1024
 
@@ -40,6 +40,11 @@ const PUNCT_TAIL_RE = /[。．.!！?？;；,，、]+$/u
 /** 归档文件：与 memory.jsonl 同目录，只搬不删。 */
 export function archiveFile(homeDir) {
   return path.join(personalCoreDir(homeDir), 'memory-archive.jsonl')
+}
+
+/** P7.8 检索索引文件（词法倒排；digest 过期即重建，可随时删除）。 */
+export function memoryIndexFile(homeDir) {
+  return path.join(personalCoreDir(homeDir), 'memory-index.json')
 }
 
 /** 每日日志目录。 */
@@ -260,7 +265,78 @@ export class MemoryStore {
     this.entries = []
     this.badLines = 0
     this._features = new Map() // entry.id -> { text, vec, chars }
+    this._index = null
     this.load()
+  }
+
+  /** 索引键：id + updated_at 的摘要；任何增删/更新都会变。 */
+  digestOf(entries = this.entries) {
+    return createHash('sha1').update(entries.map((e) => `${e.id}:${e.updated_at ?? ''}`).join('|')).digest('hex')
+  }
+
+  /** 词法倒排索引：token → [[entryIndex, tf], ...]；内存优先，磁盘只做缓存。 */
+  ensureIndex() {
+    const digest = this.digestOf()
+    if (this._index && this._index.digest === digest) return this._index
+    const file = memoryIndexFile(this.homeDir)
+    try {
+      const cached = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (cached?.version === 1 && cached.digest === digest && cached.postings && Array.isArray(cached.docLens)) {
+        this._index = cached
+        return cached
+      }
+    } catch { /* 缺文件/坏文件一律重建 */ }
+    const postings = {}
+    const docLens = []
+    this.entries.forEach((entry, i) => {
+      const tokens = tokenize(`${entry.text} ${entry.kind}`)
+      docLens.push(tokens.size)
+      for (const token of tokens) {
+        ;(postings[token] ??= []).push([i, 1])
+      }
+    })
+    const index = {
+      version: 1,
+      digest,
+      count: this.entries.length,
+      built_at: nowIso(),
+      docLens,
+      postings,
+    }
+    this._index = index
+    try {
+      const text = JSON.stringify(index)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      const tmp = `${file}.tmp-${process.pid}`
+      fs.writeFileSync(tmp, text, 'utf8')
+      fs.renameSync(tmp, file)
+    } catch { /* 索引是缓存，写失败不影响检索 */ }
+    return index
+  }
+
+  /** 记忆变化后失效（懒重建）。 */
+  invalidateIndex() {
+    this._index = null
+  }
+
+  /** BM25 关键词分（k1=1.2,b=0.75）；无命中 0。 */
+  bm25Score(qTokens, index, entryIndex) {
+    if (!index || qTokens.size === 0) return 0
+    const N = Math.max(1, index.count)
+    const dl = Number(index.docLens?.[entryIndex] ?? 0)
+    const avg = Math.max(1, (index.docLens ?? []).reduce((a, b) => a + b, 0) / N)
+    let score = 0
+    for (const token of qTokens) {
+      const posting = index.postings?.[token]
+      if (!Array.isArray(posting)) continue
+      const df = posting.length
+      const hit = posting.find(([i]) => i === entryIndex)
+      if (!hit) continue
+      const tf = hit[1]
+      const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5))
+      score += idf * ((tf * 2.2) / (tf + 1.2 * (1 - 0.75 + 0.75 * (dl / avg))))
+    }
+    return score
   }
 
   /** 逐行加载；坏行跳过计数（不阻断）。 */
@@ -268,6 +344,7 @@ export class MemoryStore {
     this.entries = []
     this.badLines = 0
     this._features.clear()
+    this._index = null
     let raw
     try {
       raw = fs.readFileSync(memoryFile(this.homeDir), 'utf8')
@@ -293,12 +370,14 @@ export class MemoryStore {
     const file = memoryFile(this.homeDir)
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.appendFileSync(file, JSON.stringify(entry) + '\n', 'utf8')
+    this.invalidateIndex()
   }
 
   /** 全量重写 memory.jsonl（原子；压缩/触摸使用）。 */
   writeAll(entries = this.entries) {
     const text = entries.length === 0 ? '' : entries.map((e) => JSON.stringify(e)).join('\n') + '\n'
     atomicWriteText(memoryFile(this.homeDir), text)
+    this.invalidateIndex()
   }
 
   /** 追加到归档文件（原子重写；只搬不删，故归档只会变长）。 */
@@ -399,7 +478,9 @@ export class MemoryStore {
     const qVec = useVector ? hashVector(qText) : null
     const qChars = useVector ? charSetOf(qText) : null
     const scored = []
-    for (const e of this.entries) {
+    const index = qTokens.size === 0 ? null : this.ensureIndex()
+    for (let i = 0; i < this.entries.length; i++) {
+      const e = this.entries[i]
       if (scope === 'user' && e.scope !== 'user') continue
       if (scope === 'project' && e.scope !== 'project') continue
       if (scope === 'project' && projectId !== null && e.project_id !== projectId) continue
@@ -418,8 +499,8 @@ export class MemoryStore {
         }
         continue
       }
-      const dTokens = tokenize(`${e.text} ${e.kind}`)
-      const kw = keywordScore(qTokens, dTokens)
+      const kwRaw = this.bm25Score(qTokens, index, i)
+      const kw = kwRaw <= 0 ? 0 : kwRaw / (kwRaw + 1)
       let vec = 0
       if (useVector) {
         const features = this.featuresOf(e)

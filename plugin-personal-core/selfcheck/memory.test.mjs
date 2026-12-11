@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { MemoryStore, tokenize, dailyLogFile } from '../lib/memory.js'
+import { MemoryStore, tokenize, dailyLogFile, memoryIndexFile } from '../lib/memory.js'
 import { memoryFile } from '../lib/paths.js'
 import { createRememberTool } from '../lib/tools/memory.js'
 
@@ -116,6 +116,23 @@ test('memory: boot pinned 条目优先于 updated_at', () => {
   const bootText = new MemoryStore(home).boot(null, 2000)
   assert.ok(bootText.indexOf('置顶记忆') >= 0)
   assert.ok(bootText.indexOf('置顶记忆') < bootText.indexOf('普通事实'))
+})
+
+test('memory: P7.8 持久倒排索引随写入失效重建', () => {
+  const home = tempHome()
+  const store = new MemoryStore(home)
+  store.remember({ text: '索引测试：额度整合', scope: 'user', kind: 'fact', confirm: true })
+  assert.equal(store.recall('额度整合', { scope: 'all', limit: 5 }).length, 1)
+  const file = memoryIndexFile(home)
+  assert.ok(fs.existsSync(file))
+  const first = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.equal(first.count, 1)
+  assert.ok(first.digest.length >= 16)
+  store.remember({ text: '索引测试：飞书机器人', scope: 'user', kind: 'fact', confirm: true })
+  assert.equal(store.recall('飞书', { scope: 'all', limit: 5 }).length, 1)
+  const second = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.equal(second.count, 2)
+  assert.notEqual(second.digest, first.digest)
 })
 
 test('memory: stats 汇总', () => {

@@ -75,3 +75,24 @@ M0 记忆里有 **Agent World API Key 明文**（`agent-world-…`）与两条 `
 - 每日日志写入路径统一到 `~/.dsh/personal-core/memory/daily/`（当前 M0 日志以记忆条目形式存在）。
 - `assistant_watch` 默认仍关闭；若要让参谋长「主动盯着」，在设置页开 `watch.enabled`。
 - 记忆容量（`maxEntries`）目前写死 500，未做设置项；如需扩到数千条需同时评估 `compact()` 与检索延迟。
+
+## 8. P7.8 检索索引（2026-12-11）
+
+- **索引文件**：`~/.dsh/personal-core/memory-index.json`（词法倒排：token → `[[entryIndex, tf], …]` + `docLens` + `digest`）。digest = 全部条目 `id:updated_at` 的 sha1；记忆增删/更新即失效，下次检索懒重建；文件可随时删除。
+- **打分**：BM25（k1=1.2, b=0.75）替换旧 token 重叠计分；仍与字符 3-gram 哈希向量按 0.7/0.3 混合，再乘状态权重（verified 1.0 / candidate 0.6）与 30 天半衰。`mode:'keyword'` 仍可关向量通道。
+- **容量**：`DEFAULT_MAX_ENTRIES` 500→**2000**，为「全库」留空间；超限仍按最近使用+状态权重淘汰到 `memory-archive.jsonl`（归档不检索，需人工/后续归档检索）。
+- **边界（如实）**：这是**本地词法倒排 + 哈希向量**的分块检索，不是神经 embedding 语义索引；真正语义索引需外部 embedding 通道（待定 P7.9）。开场记忆仍受 `memory_boot_chars` 限制（用户已调 6000，约 300 行）。
+- **开关**：无新配置；`memory_boot_chars: 6000` 已写入 desktop profile 的 personal-core config。
+
+## 9. P7.9 值守长在线实测（2026-12-11）
+
+- **环境**：profile `watch = {enabled:true, interval_sec:60, parent_session_id:"session-141d54ca-…"}`；`p78-test` watcher 盯 `~/.dsh/personal-core/tmp/watch-probe`（fs-changed，cooldown 0，max_per_day 20）。每 60s 一次 tick。
+- **实测结论**：连续 3 次文件变化 → 3 次 `watcher.notify`（probe-7/8/9），同一个值守子会话 `3d4b3be8-…` 连收三份简报并逐次回报 ⇒ 定时唤起 + 同一会话续跑成立（不是每次都新开）。
+- **发现并修复的 4 个真缺陷**（`lib/watch/runner.js`）：
+  1. `ctx.agent` 未注入即访问抛 `cannot get property "agent" without inject` → 统一走 `serviceOf(ctx,'agent')`（先 `ctx.get` 再直属性兜底）。
+  2. `subagents.startActivation` 缺 `signal` → 传 `new AbortController().signal`。
+  3. `watch.session_id` 空字符串缺省压住状态兜底 → 空串按未配置处理。
+  4. **子会话不能 `sessionController.followup`**（`session/agent-busy`：subagent Sessions require their durable parent address）→ 识别该错误后走 `subagents.sendMessage(sender=父 root agent, targetId=子会话, {signal})`，绝不重复新建。
+- **验证证据**：`watcher.notify` 行 `via:"subagent"`、`session_id` 三跳同值；`watch.tick` 为 `checked1/hit1/notified1/failed0`。
+- **已知小瑕疵**：简报 evidence 只列前 8 个文件名（count 仍准确），呈现层截断，不影响判定/去重。
+- **收尾状态**：插件 **0.9.27-p7.9**，`npm run check` exit 0，`selfcheck 265/265`；测试 watcher 已停用（`watch.enabled` 保留，供真实值守使用）。

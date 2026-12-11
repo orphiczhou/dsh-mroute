@@ -377,7 +377,7 @@ test('v2: 空库全部路径可用（recall/boot/stats/upgrade）', () => {
   assert.deepEqual(store.recall('任何查询'), [])
   assert.equal(store.boot(null, 2000), '')
   assert.deepEqual(store.stats(), {
-    total: 0, verified: 0, candidate: 0, user: 0, project: 0, bad_lines: 0, capacity: 500, archived: 0,
+    total: 0, verified: 0, candidate: 0, user: 0, project: 0, bad_lines: 0, capacity: 2000, archived: 0,
   })
   assert.equal(store.promoteDaily({ days: 7 }).candidates.length, 0)
   assert.equal(store.all().length, 0)

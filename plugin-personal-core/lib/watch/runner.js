@@ -91,12 +91,26 @@ export function backoffSeconds(failCount) {
   return BACKOFF_SECONDS[Math.min(n - 1, BACKOFF_SECONDS.length - 1)]
 }
 
+/**
+ * 读宿主服务：优先 `ctx.get(name)`（cordis 未 inject 时返回 undefined，不抛错），
+ * 再退回直属性访问并用 try/catch 包住——**cordis 对未声明 inject 的服务做属性访问会抛
+ * `cannot get property "<name>" without inject`**，不能让兜底探测本身成为故障点
+ * （2026-12-11 值守实测 `watcher.deliver_failed` 的根因）。
+ */
+function serviceOf(ctx, name) {
+  try {
+    const viaGet = typeof ctx?.get === 'function' ? ctx.get(name) : undefined
+    if (viaGet !== undefined) return viaGet
+  } catch { /* ctx.get 不可用/抛错时继续走属性兜底 */ }
+  try { return ctx?.[name] } catch { return undefined }
+}
+
 function agentsService(ctx) {
-  try { return ctx?.get?.('agents') ?? ctx?.agents } catch { return undefined }
+  return serviceOf(ctx, 'agents')
 }
 
 function subagentsService(ctx) {
-  try { return ctx?.get?.('subagents') ?? ctx?.subagents } catch { return undefined }
+  return serviceOf(ctx, 'subagents')
 }
 
 /**
@@ -104,9 +118,7 @@ function subagentsService(ctx) {
  * （宿主服务走 ctx.get(name)；checks 不依赖 cordis，用普通对象注入便于单测。）
  */
 export function buildCheckContext(ctx, config = {}) {
-  const get = (name) => {
-    try { return ctx?.get?.(name) ?? ctx?.[name] } catch { return ctx?.[name] }
-  }
+  const get = (name) => serviceOf(ctx, name)
   return {
     jobs: get('jobs'),
     subagents: get('subagents'),
@@ -147,13 +159,37 @@ export function agentTitle(agent) {
   return ''
 }
 
-function findWatchAgent(ctx, state, config) {
+async function findWatchAgent(ctx, state, config) {
   const agents = agentsService(ctx)
-  if (!agents?.get) return undefined
-  const configured = pickWatchOption(config, 'session_id', state.watchSessionId())
+  // 注意：Config schema 会给 watch.session_id 一个空字符串缺省值，pickWatchOption 的
+  // 第三参兜底不会生效（空串不是 undefined）——必须先判空，再回落到状态文件里绑定的值守会话，
+  // 否则每次 tick 都当作「未绑定」重复新建会话（2026-12-11 实测）。
+  const explicit = pickWatchOption(config, 'session_id', '')
+  const configured = typeof explicit === 'string' && explicit.trim() !== '' ? explicit.trim() : state.watchSessionId()
   if (typeof configured === 'string' && configured !== '') {
-    const found = agents.get(configured)
-    if (found) return found
+    const ids = configured.startsWith('session-')
+      ? [configured, configured.slice('session-'.length)]
+      : [`session-${configured}`, configured]
+    const sessionController = serviceOf(ctx, 'sessionController')
+    for (const id of ids) {
+      const viaAgents = typeof agents?.get === 'function' ? agents.get(id) : undefined
+      if (viaAgents) return viaAgents
+      // 子会话/值守会话通常不在 agents 服务里（它是活会话树的服务，不是普通 agent 注册表），
+      // 用 sessionController.resolveAgent 拿可 followup 的 agent 句柄；否则每次 tick 都会重复新建。
+      if (typeof sessionController?.resolveAgent === 'function') {
+        try {
+          const resolved = await sessionController.resolveAgent(id)
+          const found = resolved?.agent ?? resolved
+          if (isAgentLike(found)) return found
+          if (resolved?.error?.code === 'session/agent-busy') {
+            // 子会话（origin=subagent）不能走 sessionController.prompt/followup，必须走
+            // subagent 路由（durable parent）；记录成「可投递的子会话」，由 deliver 用
+            // subagents.sendMessage(sender=父会话, targetId=子会话) 复用，绝不重复新建。
+            return { subagentTarget: id }
+          }
+        } catch { /* 找不到就继续探测 */ }
+      }
+    }
   }
   const title = pickWatchOption(config, 'title', '值守')
   if (typeof title === 'string' && title !== '') {
@@ -192,7 +228,8 @@ function isAgentLike(value) {
  */
 export function selfAgent(ctx) {
   const agents = agentsService(ctx)
-  const candidates = [ctx?.agent, agents?.current, agents?.self, agents?.currentAgent]
+  const direct = serviceOf(ctx, 'agent')
+  const candidates = [direct, agents?.current, agents?.self, agents?.currentAgent]
   for (const candidate of candidates) {
     let value = candidate
     if (typeof candidate === 'function') {
@@ -217,8 +254,11 @@ export function targetPreset(config) {
  * 原因 parent_unavailable；**不消费指纹、不盲派**。
  * @returns {{agent?: object, via?: string, needsCreate?: boolean, parent?: object, skipped?: boolean, reason?: string, detail?: string}}
  */
-export function resolveWatchTarget(ctx, state, config) {
-  const existing = findWatchAgent(ctx, state, config)
+export async function resolveWatchTarget(ctx, state, config) {
+  const existing = await findWatchAgent(ctx, state, config)
+  if (existing?.subagentTarget) {
+    return { subagentTarget: existing.subagentTarget, via: 'subagent' }
+  }
   if (existing) return { agent: existing, via: 'watch_session' }
 
   const parent = resolveParent(ctx, config)
@@ -263,11 +303,18 @@ async function createWatchChild(ctx, state, config, brief, parent) {
         parent,
         delivery: 'parent',
         cwd,
+        // 宿主 startActivation 会直接读 signal.throwIfAborted()；值守 tick 没有 exec 上下文，
+        // 必须显式给一个 AbortSignal，否则抛 "Cannot read properties of undefined (reading 'throwIfAborted')"。
+        signal: new AbortController().signal,
       })
       const childId = receipt?.childId ?? receipt?.sessionId ?? receipt?.id
       if (typeof childId === 'string' && childId !== '') {
+        // 宿主 startActivation 的 childId 是**裸 UUID**（brandString(randomUUID())），
+        // 而会话地址在部分宿主版本带 `session-` 前缀——两种形态都可能是 agents.get /
+        // resolveAgent 认的地址，故存储原值，解析时两种都试（见 findWatchAgent）。
         state.setWatchSession(childId)
         const agent = agentsService(ctx)?.get?.(childId)
+          ?? agentsService(ctx)?.get?.(`session-${childId}`)
         return { created: true, sessionId: childId, agent }
       }
       return { created: true, sessionId: undefined }
@@ -294,9 +341,28 @@ function quietFor(watcher, config) {
 async function deliver(loop, watcher, result, { wake }) {
   const { ctx, state, config } = loop
   const brief = briefFor(watcher, result)
-  const target = resolveWatchTarget(ctx, state, config)
+  const target = await resolveWatchTarget(ctx, state, config)
   if (target.skipped) {
     return { ok: false, skipped: true, reason: target.reason, detail: target.detail }
+  }
+
+  if (target.subagentTarget) {
+    if (!wake) return { ok: false, error: '值守会话是子会话，预算耗尽时无法 inject（只支持 steer 投递）' }
+    const subagents = subagentsService(ctx)
+    if (typeof subagents?.sendMessage !== 'function') return { ok: false, error: 'subagents.sendMessage 不可用（无法复用子会话值守目标）' }
+    const sc = serviceOf(ctx, 'sessionController')
+    const parentId = configuredParentId(config)
+    let sender
+    try { sender = parentId ? (await sc?.resolveAgent?.(parentId))?.agent : selfAgent(ctx) } catch { sender = undefined }
+    if (!isAgentLike(sender)) return { ok: false, error: `拿不到可用的父会话 agent（parent_session_id=${parentId || '未配置'}）` }
+    try {
+      await subagents.sendMessage(sender, target.subagentTarget, [{ type: 'text', text: brief }], { signal: new AbortController().signal })
+    } catch (error) {
+      return { ok: false, error: `子会话投递失败：${errorMessage(error)}` }
+    }
+    state.recordWake()
+    state.recordNotify(watcher.id)
+    return { ok: true, kind: 'subagent', sessionId: target.subagentTarget, via: target.via }
   }
 
   if (!wake) {
