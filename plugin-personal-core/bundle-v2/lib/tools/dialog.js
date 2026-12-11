@@ -26,7 +26,7 @@ import { readConfigValue } from '../config-value.js'
 import { errorMessage } from '../format.js'
 import { personalCoreDir } from '../paths.js'
 import { agentSessionId } from '../assistant-scope.js'
-import { assistantWorkspace, canonicalPath } from './dispatch.js'
+import { assistantWorkspace, canonicalPath, withinRoot } from './dispatch.js'
 
 /** 读会话默认/上限轮数（「轮」按消息条数计：用户 + 助手各算一条）。 */
 export const DEFAULT_READ_LIMIT = 10
@@ -630,11 +630,153 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
   }
 }
 
-/** 工厂：返回两个工具定义（供 index.js 逐个注册；limiter 每进程/每插件实例一份）。 */
+/** 会话枚举默认/上限条数（G2：`session_list {workspace}`）。 */
+export const DEFAULT_LIST_LIMIT = 50
+export const MAX_LIST_LIMIT = 200
+
+function isoOf(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? new Date(value).toISOString() : null
+}
+
+/** 工作区过滤：绝对路径按 cwd 前缀比较；名称/id 先走 workspaceRegistry，解析不到再按 cwd 子串兜底。 */
+function resolveWorkspaceFilter(ctx, workspace) {
+  const raw = typeof workspace === 'string' ? workspace.trim() : ''
+  if (raw === '') return null
+  const looksLikePath = /^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith('/') || raw.startsWith('\\\\')
+  let resolved = raw
+  if (!looksLikePath) {
+    try {
+      const registry = ctx.get?.('workspaceRegistry')
+      const list = typeof registry?.list === 'function' ? registry.list() : []
+      const lowered = raw.toLowerCase()
+      const hit = (Array.isArray(list) ? list : []).find((row) => {
+        const candidates = [row?.id, row?.name, row?.title, row?.cwd, row?.path]
+        return candidates.some((value) => typeof value === 'string' && value.toLowerCase() === lowered)
+      })
+      if (hit) {
+        const candidate = typeof hit.cwd === 'string' ? hit.cwd : typeof hit.path === 'string' ? hit.path : ''
+        if (candidate !== '') resolved = candidate
+      }
+    } catch {
+      // registry 缺席：保持子串兜底。
+    }
+  }
+  return { raw, resolved, canonical: canonicalPath(resolved), looksLikePath }
+}
+
+function listRowOf(item, ctx) {
+  const id = idOf(item)
+  let live
+  try {
+    live = typeof ctx.sessions?.get === 'function' ? ctx.sessions.get(id) : undefined
+  } catch {
+    live = undefined
+  }
+  const header = live?.session?.header ?? live?.header ?? undefined
+  const createdAt = typeof header?.createdAt === 'number'
+    ? header.createdAt
+    : typeof item?.createdAt === 'number' ? item.createdAt : undefined
+  return {
+    session_id: id,
+    title: titleOf(item),
+    cwd: cwdOf(item),
+    created_at: isoOf(createdAt),
+    updated_at: isoOf(item?.updatedAt),
+    parent_session_id: typeof item?.parentSessionId === 'string' ? item.parentSessionId : null,
+    origin: typeof item?.origin === 'string' ? item.origin : null,
+    running: item?.running === true,
+    live: item?.agentAvailable !== false,
+    blank: item?.blank === true,
+  }
+}
+
+function createListTool({ ctx } = {}) {
+  return {
+    name: 'assistant_session_list',
+    description:
+      '会话枚举（只读）：列出可见会话的 id、标题、工作目录、最后活动时间、父子关系、是否 live/运行中，'
+      + '可按工作区（绝对路径或已登记工作区名）与标题子串过滤。用于「某工作区有哪些会话」而不必先知道 id。',
+    parameters: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string', description: '工作区绝对路径或已登记工作区名称；省略=全部可见会话' },
+        pattern: { type: 'string', description: '标题或 session id 的子串过滤（不区分大小写）' },
+        limit: { type: 'integer', description: `最多返回条数（1..${MAX_LIST_LIMIT}，默认 ${DEFAULT_LIST_LIMIT}）` },
+      },
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+    },
+    async execute(args, exec) {
+      const svc = sessionControllerOf(ctx)
+      if (!svc || typeof svc.list !== 'function') {
+        fail('E_SERVICE', '宿主没有 sessionController.list', '无法枚举会话')
+      }
+      let items = []
+      try {
+        const listed = await svc.list({}, signalOf(exec))
+        items = Array.isArray(listed) ? listed : recordOf(listed)?.items
+        if (!Array.isArray(items)) fail('E_SERVICE', '会话列表返回值形状不符', '期望数组或 {items:[]}')
+      } catch (error) {
+        if (!error?.code) fail('E_SERVICE', `无法读取会话列表：${errorMessage(error)}`, '宿主 sessionController.list 调用失败')
+        throw error
+      }
+      // controller.list 按 remoteAccess 过滤；跨工作区活会话再用 agents 表补全。
+      const known = new Set(items.map((item) => idOf(item)))
+      for (const row of liveAgentRows(ctx)) {
+        if (!known.has(row.sessionId)) items = [...items, row]
+      }
+      let archived = new Set()
+      try {
+        const ids = ctx.get?.('workspaceRegistry')?.archivedSessionIds
+        archived = new Set(Array.isArray(ids) ? ids.filter((id) => typeof id === 'string' && id !== '') : [])
+      } catch {
+        archived = new Set()
+      }
+      const workspace = resolveWorkspaceFilter(ctx, args?.workspace)
+      const pattern = typeof args?.pattern === 'string' ? args.pattern.trim().toLowerCase() : ''
+      const parsedLimit = Number(args?.limit)
+      const limit = Number.isInteger(parsedLimit) && parsedLimit >= 1 && parsedLimit <= MAX_LIST_LIMIT
+        ? parsedLimit
+        : DEFAULT_LIST_LIMIT
+      const rows = items
+        .map((item) => listRowOf(item, ctx))
+        .filter((row) => row.session_id !== '' && !archived.has(row.session_id))
+        .filter((row) => {
+          if (!workspace) return true
+          const cwd = typeof row.cwd === 'string' ? row.cwd : ''
+          if (workspace.looksLikePath || workspace.resolved !== workspace.raw) {
+            if (cwd === '') return false
+            return withinRoot(cwd, workspace.canonical)
+          }
+          return cwd.toLowerCase().includes(workspace.raw.toLowerCase())
+        })
+        .filter((row) => {
+          if (pattern === '') return true
+          return row.title.toLowerCase().includes(pattern) || row.session_id.toLowerCase().includes(pattern)
+        })
+        .sort((a, b) => (Date.parse(b.updated_at ?? '') || 0) - (Date.parse(a.updated_at ?? '') || 0))
+      return {
+        ok: true,
+        read_only: true,
+        workspace: workspace ? workspace.resolved : null,
+        count: rows.length,
+        returned: Math.min(rows.length, limit),
+        truncated: rows.length > limit,
+        sessions: rows.slice(0, limit),
+      }
+    },
+  }
+}
+
+/** 工厂：返回三个工具定义（供 index.js 逐个注册；limiter 每进程/每插件实例一份）。 */
 export function createDialogTools({ ctx, config, homeDir } = {}) {
   const limiter = createRateLimiter()
   return [
     createReadTool({ ctx, config }),
     createSendTool({ ctx, config, homeDir, limiter }),
+    createListTool({ ctx, config }),
   ]
 }

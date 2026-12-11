@@ -309,11 +309,11 @@ export async function apply(ctx, config) {
     }
   }
 
-  // ── P7-G1 跨会话对话：assistant_session_read / assistant_session_send ─────
+  // ── P7-G1 跨会话对话：assistant_session_read / assistant_session_send / assistant_session_list ─
   // 用户 m14485：参谋长会话读目标会话 + 代用户投递（dry-run → 确认 → 投递）。
-  // 安全门（工作区白名单/确认/限流/审计）全在 dialog.js execute 内 fail-closed。
-  // 用户 m14587：只开放「跨会话对话」两个工具给参谋长区域与会话桥白名单里的 root 会话；
-  // 执行开关 / fs 写入 guard 不因此扩展到其他工作区。
+  // 安全门（确认/限流/审计/归档过滤）全在 dialog.js execute 内 fail-closed。
+  // 用户 m14587：只开放「跨会话对话」工具给参谋长区域与会话桥白名单里的 root 会话；
+  // 执行开关 / fs 写入 guard 不因此扩展到其他工作区。P7.5.2 补 G2 会话枚举（session_list）。
   if (typeof ctx.tools?.register === 'function') {
     try {
       for (const tool of createDialogTools({ ctx, config, homeDir })) {

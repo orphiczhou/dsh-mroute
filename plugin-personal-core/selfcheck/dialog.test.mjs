@@ -64,7 +64,7 @@ const TARGET_EVENTS = [
   { type: 'turn/start', seq: 8, time: 1750000007000, data: {} },
 ]
 
-function makeCtx({ sessions = SESSIONS, liveEvents = TARGET_EVENTS, promptImpl, state, stateImpl } = {}) {
+function makeCtx({ sessions = SESSIONS, liveEvents = TARGET_EVENTS, promptImpl, state, stateImpl, registry } = {}) {
   const promptCalls = []
   const eventCalls = []
   const stateCalls = []
@@ -100,13 +100,17 @@ function makeCtx({ sessions = SESSIONS, liveEvents = TARGET_EVENTS, promptImpl, 
         return undefined
       },
     },
+    get(name) {
+      if (name !== 'workspaceRegistry') return undefined
+      return registry ?? { list: () => [], archivedSessionIds: [] }
+    },
   }
   return { ctx, promptCalls, eventCalls, stateCalls }
 }
 
 function makeTools({ ctx, config = makeConfig(), homeDir }) {
-  const [readTool, sendTool] = createDialogTools({ ctx, config, homeDir })
-  return { readTool, sendTool }
+  const [readTool, sendTool, listTool] = createDialogTools({ ctx, config, homeDir })
+  return { readTool, sendTool, listTool }
 }
 
 const EXEC = { agent: { session: { header: { id: SOURCE_SESSION, cwd: WORKSPACE } } } }
@@ -499,4 +503,91 @@ test('dialog pure: pendingAskOf 识别未回答的 ask_user_question，已回答
   assert.equal(pendingAskOf([ask('c2')]), 'c2')
   assert.equal(pendingAskOf([ask('c2'), done('c2')]), null)
   assert.equal(pendingAskOf([done('c2'), ask('c3')]), 'c3')
+})
+
+// ── 会话枚举（G2） ────────────────────────────────────────────────────────
+
+const LIST_SESSIONS = [
+  {
+    sessionId: 'S-target', cwd: `${WORKSPACE}\\proj`, updatedAt: 3000, running: false, parentSessionId: null,
+    projections: { values: { title: 'lead 会话' } },
+  },
+  {
+    sessionId: 'S-old', cwd: 'D:\\tmp\\pc-dialog-older', updatedAt: 1000, running: false,
+    projections: { values: { title: '旧会话' } },
+  },
+  {
+    sessionId: 'S-dup-c', cwd: `${WORKSPACE}\\c`, updatedAt: 5000, running: true,
+    projections: { values: { title: '同名2' } },
+  },
+  {
+    sessionId: 'S-archived', cwd: `${WORKSPACE}\\gone`, updatedAt: 9000,
+    projections: { values: { title: '已归档' } },
+  },
+  { sessionId: '', cwd: WORKSPACE, projections: { values: { title: '空 id' } } },
+]
+
+test('dialog list: 默认列出可见会话，过滤归档与空 id，按 updated_at 降序', async (t) => {
+  const registry = { list: () => [], archivedSessionIds: ['S-archived'] }
+  const { ctx } = makeCtx({ sessions: LIST_SESSIONS, registry })
+  const { listTool } = makeTools({ ctx, homeDir: tempHome(t) })
+  const result = await listTool.execute({}, EXEC)
+  assert.equal(result.ok, true)
+  assert.equal(result.read_only, true)
+  assert.equal(result.count, 3)
+  assert.deepEqual(result.sessions.map((row) => row.session_id), ['S-dup-c', 'S-target', 'S-old'])
+  const row = result.sessions[1]
+  assert.equal(row.title, 'lead 会话')
+  assert.equal(row.cwd, `${WORKSPACE}\\proj`)
+  assert.equal(row.parent_session_id, null)
+  assert.equal(row.running, false)
+  assert.equal(row.created_at, null)
+  assert.equal(row.updated_at, new Date(3000).toISOString())
+})
+
+test('dialog list: workspace 路径过滤只保留该工作区内会话', async (t) => {
+  const registry = { list: () => [], archivedSessionIds: ['S-archived'] }
+  const { ctx } = makeCtx({ sessions: LIST_SESSIONS, registry })
+  const { listTool } = makeTools({ ctx, homeDir: tempHome(t) })
+  const result = await listTool.execute({ workspace: WORKSPACE }, EXEC)
+  assert.equal(result.ok, true)
+  assert.equal(result.workspace, WORKSPACE)
+  assert.deepEqual(result.sessions.map((row) => row.session_id), ['S-dup-c', 'S-target'])
+})
+
+test('dialog list: 工作区名称经 workspaceRegistry 解析到路径', async (t) => {
+  const registry = {
+    list: () => [{ id: 'ws-1', title: 'DSH小插件', cwd: 'D:\\tmp\\pc-dialog-assistant' }],
+    archivedSessionIds: ['S-archived'],
+  }
+  const { ctx } = makeCtx({ sessions: LIST_SESSIONS, registry })
+  const { listTool } = makeTools({ ctx, homeDir: tempHome(t) })
+  const result = await listTool.execute({ workspace: 'DSH小插件' }, EXEC)
+  assert.equal(result.workspace, 'D:\\tmp\\pc-dialog-assistant')
+  assert.deepEqual(result.sessions.map((row) => row.session_id), ['S-dup-c', 'S-target'])
+})
+
+test('dialog list: pattern 过滤与 limit 截断', async (t) => {
+  const registry = { list: () => [], archivedSessionIds: [] }
+  const { ctx } = makeCtx({ sessions: LIST_SESSIONS, registry })
+  const { listTool } = makeTools({ ctx, homeDir: tempHome(t) })
+  const filtered = await listTool.execute({ pattern: '同名' }, EXEC)
+  assert.equal(filtered.count, 1)
+  assert.equal(filtered.sessions[0].session_id, 'S-dup-c')
+  const truncated = await listTool.execute({ limit: 2 }, EXEC)
+  assert.equal(truncated.count, 4)
+  assert.equal(truncated.returned, 2)
+  assert.equal(truncated.truncated, true)
+})
+
+test('dialog tools: 每个工具都声明宿主要求的 output { schema, render }', () => {
+  const { ctx } = makeCtx()
+  const tools = createDialogTools({ ctx, config: makeConfig(), homeDir: os.tmpdir() })
+  assert.equal(tools.length, 3)
+  for (const tool of tools) {
+    assert.equal(typeof tool.name, 'string', '工具必须有 name')
+    assert.equal(typeof tool.execute, 'function', `${tool.name} 必须有 execute`)
+    assert.ok(tool.output && typeof tool.output.schema === 'object', `${tool.name} 缺 output.schema`)
+    assert.equal(typeof tool.output.render, 'function', `${tool.name} 缺 output.render`)
+  }
 })

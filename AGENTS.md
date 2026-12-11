@@ -109,7 +109,7 @@
 | **LAN 多机** | 四实例 dsh-a..d + `dsh-interconnect@0.17.0`（systemd 用户服务 / 计划任务 + watchdog） | 存档 §11 |
 | **KB 统一知识库** | goal-55d6c548 已结项 | 存档 §12 |
 | **orch-keeper** | 会话编排固化 + 工具层硬门（`plugin-orch-keeper/`） | 存档 §13 |
-| **personal-core** | 参谋长 + orb 融合（单球/会话树/项目册/派发/记忆/技能/值守/局域网；`0.9.21-p7.5.1`，P4 六项见 `docs/17-p4-plan.md`，会话页见 `docs/12`，归档过滤见 `docs/fix-2026-12-09-archived-sessions.md`，P4 审计修复见 `docs/23-p4-audit-fixes.md`，浮窗会话列表/上下文百分比见 `docs/24-p5-session-list.md`，P6 界面整改+语音修复见 `docs/25-p6-ui-voice.md`，P6.3–P6.8 界面/语音/工具开关见 `docs/26-p6.3-ui-voice-fixes.md`，P7 跨会话对话桥（read/send，双向、dry-run、审计+限流、等待人工回答透出）见 `docs/27-g1-dialog.md`（P7.2 跨区限制热修、P7.4 全局桥接：所有第一层会话可用、去工作区白名单、四轮双向实测、P7.5a 即时唤醒 idle=queue/忙时=steer）；各工作区工具环境审计与 preset 归属见 `docs/28-workspace-tool-audit.md`（P7.5.1 修 fs-guard 工具名过期，补 write/edit/multi_edit）；自检 253/253，`assistant_*` 活树 12 个（watch 开启 13）） | 新增，正文 §12 待建 |
+| **personal-core** | 参谋长 + orb 融合（单球/会话树/项目册/派发/记忆/技能/值守/局域网；`0.9.22-p7.5.2`，P4 六项见 `docs/17-p4-plan.md`，会话页见 `docs/12`，归档过滤见 `docs/fix-2026-12-09-archived-sessions.md`，P4 审计修复见 `docs/23-p4-audit-fixes.md`，浮窗会话列表/上下文百分比见 `docs/24-p5-session-list.md`，P6 界面整改+语音修复见 `docs/25-p6-ui-voice.md`，P6.3–P6.8 界面/语音/工具开关见 `docs/26-p6.3-ui-voice-fixes.md`，P7 跨会话对话桥（read/send，双向、dry-run、审计+限流、等待人工回答透出）见 `docs/27-g1-dialog.md`（P7.2 跨区限制热修、P7.4 全局桥接：所有第一层会话可用、去工作区白名单、四轮双向实测、P7.5a 即时唤醒 idle=queue/忙时=steer、P7.5.2 G2 会话枚举 assistant_session_list（含 output 声明注册坑）同章）；各工作区工具环境审计与 preset 归属见 `docs/28-workspace-tool-audit.md`（P7.5.1 修 fs-guard 工具名过期，补 write/edit/multi_edit）；自检 258/258，`assistant_*` 活树 12 个（watch 开启 13）） | 新增，正文 §12 待建 |
 
 ## 9. 工作区文档索引
 

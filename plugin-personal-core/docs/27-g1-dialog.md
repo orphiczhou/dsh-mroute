@@ -444,3 +444,24 @@ session_bridge_peers:
 
 边界：目标卡在 `ask_user_question` 时，`steer` 已插到下一步但仍要人工回答后才继续（消息不丢，不重复）；跨区派活结构规则（P7.5b）仍待做。
 
+
+## P7.5.2：G2 会话枚举（assistant_session_list，0.9.22-p7.5.2，2026-12-11）
+
+动机：参谋长长程任务反馈「未给会话 id 就没法找别的会话」——缺 G2 会话枚举；此前桥接只有 read（需 id/title）与 send。需求单 `D:\DSH助理\briefings\2026-12-10-参谋长能力缺口需求单-v1.md` G2 验收：列出指定工作区全部会话（id/标题/最后活动/父子/是否运行中）。
+
+实现（`lib/tools/dialog.js`）：
+- 新工具 `assistant_session_list`，参数 `workspace`（绝对路径或已登记工作区名，省略=全部可见）、`pattern`（标题/session id 子串）、`limit`（1..200，默认 50）。
+- 数据源 `sessionController.list()` + `liveAgentRows(ctx)` 合并（跨工作区活会话）；按 `workspaceRegistry.archivedSessionIds` 过滤归档；`workspace` 用 `withinRoot(cwd, canonical)`，非路径走注册表 `list()` 匹配 id/name/title/cwd/path，失败回退 cwd 子串。
+- 行字段：`session_id/title/cwd/created_at/updated_at/parent_session_id/origin/running/live/blank`；按 `updated_at` 降序；返回 `{ok, read_only, workspace, count, returned, truncated, sessions}`。
+- 只读、不解析正文；读消息仍需 `assistant_session_read`。
+
+宿主注册要求（本次实测踩坑）：
+- `ctx.tools.register` 要求工具声明 `output: { schema, render, presentationMeta? }`；缺省时注册抛
+  `tool "assistant_session_list" must declare output { schema, render, presentationMeta? }`，且该异常被外层 catch 记 `logger.error`，表现为「工具静默不在工具面」。
+- 修法：与 read/send 一致补 `output.schema = { type:'object', additionalProperties:true }` + `render`（JSON 文本）。新增回归单测「每个工具都声明 output」。
+
+测试与产物：
+- `selfcheck/dialog.test.mjs` 新增 5 例（列表/归档/排序、路径过滤、注册表名解析、pattern+limit、output 声明），dialog **27/27**；全量 **258/258**；`check` exit 0；parity `diff: []`；双树 `0.9.22-p7.5.2`。
+- 真机（2026-12-11 10:12，参谋长会话 `session-44f00fa7…`）：首轮 10:11 回复「工具不存在」是他按旧记忆未核对；重发验证指令后他确认**三个工具都在**，并实调 `assistant_session_list(workspace="D:\Codes\DSH小插件", limit=5)` → `count=214`、`returned=5`、`truncated=true`，前两行 `session-141d54ca…（调研DSH人格记忆助手插件，live/running）`、`f6d74bf1…（live=false，parent=…）`，回执 `P752-LIST-OK`。观察：枚举含 subagent 派生会话（`origin=subagent`，parent 指向 lead）与空标题会话（`blank=true`）——符合「全量可见」设计，调用方按需要过滤。
+
+边界：`sessionController.list()` 按 remoteAccess 过滤，活会话用 agents 表补；非 live 的跨工作区历史会话若 controller 不返回则列不出（后续如需可用磁盘索引补）。
