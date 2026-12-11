@@ -269,8 +269,22 @@ function liveAgentRows(ctx) {
   }
 }
 
+/** 会话表的父会话 id（子会话读取需要 durable parent address）。 */
+async function findParentSessionId(ctx, sessionId) {
+  const svc = sessionControllerOf(ctx)
+  if (!svc || typeof svc.list !== 'function') return ''
+  try {
+    const listed = await svc.list({})
+    const items = Array.isArray(listed) ? listed : (recordOf(listed)?.items ?? [])
+    const hit = items.find((item) => idOf(item) === sessionId)
+    return typeof hit?.parentSessionId === 'string' ? hit.parentSessionId : ''
+  } catch {
+    return ''
+  }
+}
+
 /** 目标工作区：全局可见（2026-12-10 用户裁决，白名单已取消）。 */
-async function readEventsFor(ctx, sessionId, { limit }) {
+async function readEventsFor(ctx, sessionId, { limit, parentSessionId = '' }) {
   const svc = sessionControllerOf(ctx)
   let live
   try {
@@ -284,21 +298,56 @@ async function readEventsFor(ctx, sessionId, { limit }) {
   if (!svc || typeof svc.events !== 'function') {
     fail('E_SERVICE', '宿主既没有活会话快照，也没有 sessionController.events', '无法读取会话事件')
   }
-  let page
+  const maxMessages = Math.max(1, limit) * 2 + 4
+  const read = async (address) => {
+    const page = await svc.events({ address, maxMessages }, signalOf(undefined))
+    const records = Array.isArray(page) ? page : recordOf(page)?.records
+    if (!Array.isArray(records)) {
+      fail('E_SERVICE', '会话事件页返回值形状不符', '期望 {records:[]} 或数组')
+    }
+    return records.map((record) => recordOf(record)?.event ?? record).filter(Boolean)
+  }
+  const explicitParent = cleanString(parentSessionId)
+  let address =
+    explicitParent !== ''
+      ? { kind: 'subagent', parentSessionId: explicitParent, childSessionId: sessionId, mode: 'unknown' }
+      : { kind: 'session', sessionId }
   try {
-    page = await svc.events(
-      { address: { kind: 'session', sessionId }, maxMessages: Math.max(1, limit) * 2 + 4 },
-      signalOf(undefined),
-    )
+    return {
+      source: address.kind === 'subagent' ? 'controller-subagent' : 'controller',
+      ...(address.kind === 'subagent' ? { durable_parent: address.parentSessionId } : {}),
+      events: await read(address),
+    }
   } catch (error) {
-    fail('E_SERVICE', `读取会话事件失败：${errorMessage(error)}`, '会话可能不存在或尚未持久化')
+    const message = errorMessage(error)
+    if (address.kind === 'session' && /durable parent address|owned by subagent routing/i.test(message)) {
+      // 宿主把子会话身份留给 subagent 路由：用父会话地址重读（先自动解析，再提示显式参数）。
+      const parent = await findParentSessionId(ctx, sessionId)
+      if (parent === '') {
+        fail(
+          'E_NO_PARENT_ADDRESS',
+          '目标是子会话，读取需要 parent_session_id 才能解析 durable parent address',
+          `请传 parent_session_id=<父会话 id>；会话表里未解析到 ${sessionId} 的父会话`,
+        )
+      }
+      try {
+        const events = await read({
+          kind: 'subagent',
+          parentSessionId: parent,
+          childSessionId: sessionId,
+          mode: 'unknown',
+        })
+        return { source: 'controller-subagent', durable_parent: parent, events }
+      } catch (retryError) {
+        fail(
+          'E_SUBAGENT_READ',
+          `子会话读取失败：${errorMessage(retryError)}`,
+          `已解析父会话 ${parent}；可用 parent_session_id 显式传入后重试`,
+        )
+      }
+    }
+    fail('E_SERVICE', `读取会话事件失败：${message}`, '会话可能不存在或尚未持久化')
   }
-  const records = Array.isArray(page) ? page : recordOf(page)?.records
-  if (!Array.isArray(records)) {
-    fail('E_SERVICE', '会话事件页返回值形状不符', '期望 {records:[]} 或数组')
-  }
-  const events = records.map((record) => recordOf(record)?.event ?? record).filter(Boolean)
-  return { source: 'controller', events }
 }
 
 /** 返回仍在等待人工回答的 ask_user_question callId；没有则 null。 */
@@ -367,18 +416,29 @@ async function resolveTarget(ctx, config, args, exec) {
   } else {
     item = resolveTitleTarget(items, title)
   }
-  return { id: idOf(item), title: titleOf(item), cwd: cwdOf(item), item }
+  return {
+    id: idOf(item),
+    title: titleOf(item),
+    cwd: cwdOf(item),
+    parentSessionId: typeof item?.parentSessionId === 'string' ? item.parentSessionId : '',
+    item,
+  }
 }
 
 function targetSummary(target) {
-  return { session_id: target.id, title: target.title, cwd: target.cwd }
+  return {
+    session_id: target.id,
+    title: target.title,
+    cwd: target.cwd,
+    ...(target.parentSessionId ? { parent_session_id: target.parentSessionId } : {}),
+  }
 }
 
 function createReadTool({ ctx, config }) {
   return {
     name: 'assistant_session_read',
     description:
-      '只读拉取一个已存在会话最近 N 轮对话（默认 10，上限 30）。不输出工具调用细节与凭据；长文本单条截断 2000 字。可用 session_id（优先）或 title（按标题唯一匹配）。参谋长 / 第一层会话可用；目标全局可见（不限制工作区）。',
+      '只读拉取一个已存在会话最近 N 轮对话（默认 10，上限 30）。不输出工具调用细节与凭据；长文本单条截断 2000 字。可用 session_id（优先）或 title（按标题唯一匹配）。子会话（origin=subagent）需 durable parent address：默认从会话表自动解析父会话，也可显式传 parent_session_id。参谋长 / 第一层会话可用；目标全局可见（不限制工作区）。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -386,6 +446,10 @@ function createReadTool({ ctx, config }) {
         session_id: {
           type: 'string',
           description: '目标会话 id（与 title 二选一，优先）。',
+        },
+        parent_session_id: {
+          type: 'string',
+          description: '可选：子会话的父会话 id（读取 subagent 会话时用于 durable parent address；缺省自动从会话表解析）。',
         },
         title: {
           type: 'string',
@@ -405,13 +469,17 @@ function createReadTool({ ctx, config }) {
     async execute(args, exec) {
       const limit = resolveLimit(args?.limit)
       const target = await resolveTarget(ctx, config, args ?? {}, exec)
-      const { source, events } = await readEventsFor(ctx, target.id, { limit })
+      const { source, durable_parent: durableParent, events } = await readEventsFor(ctx, target.id, {
+        limit,
+        parentSessionId: cleanString(args?.parent_session_id) || target.parentSessionId || '',
+      })
       const messages = messagesFromEvents(events, { limit })
       return {
         ok: true,
         read_only: true,
         target: targetSummary(target),
         source,
+        ...(durableParent ? { durable_parent: durableParent } : {}),
         count: messages.length,
         limit,
         messages,

@@ -465,3 +465,25 @@ session_bridge_peers:
 - 真机（2026-12-11 10:12，参谋长会话 `session-44f00fa7…`）：首轮 10:11 回复「工具不存在」是他按旧记忆未核对；重发验证指令后他确认**三个工具都在**，并实调 `assistant_session_list(workspace="D:\Codes\DSH小插件", limit=5)` → `count=214`、`returned=5`、`truncated=true`，前两行 `session-141d54ca…（调研DSH人格记忆助手插件，live/running）`、`f6d74bf1…（live=false，parent=…）`，回执 `P752-LIST-OK`。观察：枚举含 subagent 派生会话（`origin=subagent`，parent 指向 lead）与空标题会话（`blank=true`）——符合「全量可见」设计，调用方按需要过滤。
 
 边界：`sessionController.list()` 按 remoteAccess 过滤，活会话用 agents 表补；非 live 的跨工作区历史会话若 controller 不返回则列不出（后续如需可用磁盘索引补）。
+
+## P7.5.3：子会话正文读取（G12，0.9.23-p7.5.3，2026-12-11）
+
+动机：参谋长 G12 反馈——`assistant_session_read` 读 subagent 子会话被宿主拒绝：
+`E_SERVICE: 读取会话事件失败：session/agent-busy: subagent Sessions require their durable parent address`。
+枚举看得到（`parent_session_id` 齐全）、状态看得到，但正文读不到，跨项目督办只能看心跳。
+
+根因（宿主 `dsh-api-session-controller` `validateAddress`）：地址是 `kind:"session"` 且目标 header `origin==="subagent"` 时直接拒绝；子会话必须用 durable parent 地址
+`{ kind:"subagent", parentSessionId, childSessionId, mode:"unknown" }`。我们的读路径只会构造 session 地址。
+
+实现（`lib/tools/dialog.js`）：
+- `assistant_session_read` 新增可选参数 `parent_session_id`；缺省时从会话表行（`parentSessionId`）自动解析。
+- `readEventsFor(ctx, sessionId, { limit, parentSessionId })`：有父 id 直接走 subagent 地址；没有则先试 session 地址，命中 `durable parent address` / `owned by subagent routing` 时自动查父并重读。
+- 结构化失败：解析不到父 → `E_NO_PARENT_ADDRESS`（提示传 `parent_session_id`）；重读仍失败 → `E_SUBAGENT_READ`（带已解析父 id），不再透传宿主内部字符串。
+- 返回新增 `durable_parent`（实际使用的父会话 id）；`target.parent_session_id` 同步暴露。
+
+测试与产物：
+- `selfcheck/dialog.test.mjs` 新增 3 例（自动解析父地址/显式 parent_session_id/缺父结构化错误），dialog **30/30**；全量 **261/261**。
+- `check` exit 0；parity `diff: []`；双树 `0.9.23-p7.5.3`。
+- 真机（2026-12-11 10:59）：`assistant_session_read {session_id:"8c2a0353-eaf4-48ad-8854-5f8fb2a7cab6", limit:2}` → `ok:true`、`source:"controller-subagent"`、`durable_parent:"session-8519176c-9734-4e6a-b976-e1b24801875e"`、`count:1`（截断前 2417 字），不再返回 E_SERVICE。
+
+边界：子会话事件含继承段（`firstLiveSeq` 前缀）；工具只按消息事件过滤展示，不改变宿主分页语义。`parent_session_id` 与目标 header 的 `parentSession` 不一致时，宿主会报 `subagent/unauthorized`，工具侧不吞。

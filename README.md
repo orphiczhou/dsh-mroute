@@ -222,7 +222,7 @@ plugin-orb-quota/        # 大肥鱼浮球 × 多渠道额度（dsh-orb-cordis �
 plugin-lan-scheduler/    # LAN 多机 DSH 调度层（可靠性深化 + 审计）
 plugin-lan-status/       # 只读多节点状态面板（Host 值班台 + Client dock 入口，v0.3.0）
 plugin-lan-trust/        # 可信 LAN 自动登录网关（token→cookie，浏览器无 token）
-plugin-personal-core/    # 参谋长 + orb 融合（浮球/会话树/项目册/派发/记忆/技能/值守/局域网，v0.9.22-p7.5.2，浮窗会话列表见其 docs/24，P6 界面/语音/全工具面大类与文件能力开关见其 docs/26，P7-G1 跨会话读写见其 docs/27（P7.2 跨区限制热修、P7.4 全局桥接去白名单 + 双向多轮实测 + 等待人工回答状态透出、P7.5a 即时唤醒 idle=queue/忙时=steer、P7.5.2 G2 会话枚举 assistant_session_list 同章），各工作区工具环境审计见其 docs/28）
+plugin-personal-core/    # 参谋长 + orb 融合（浮球/会话树/项目册/派发/记忆/技能/值守/局域网，v0.9.23-p7.5.3，浮窗会话列表见其 docs/24，P6 界面/语音/全工具面大类与文件能力开关见其 docs/26，P7-G1 跨会话读写见其 docs/27（P7.2 跨区限制热修、P7.4 全局桥接去白名单 + 双向多轮实测 + 等待人工回答状态透出、P7.5a 即时唤醒 idle=queue/忙时=steer、P7.5.2 G2 会话枚举 assistant_session_list、P7.5.3 G12 子会话正文读取同章），各工作区工具环境审计见其 docs/28）
 plugin-feishu-mirror/    # 飞书镜像插件（每根会话一个私密群）
 plugin-lark-kb-mcp/      # lark-mcp 包装插件（显式注入 credentials，修复模板启动失败）
 _template/               # 新插件脚手架

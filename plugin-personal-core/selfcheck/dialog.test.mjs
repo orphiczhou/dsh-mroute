@@ -64,7 +64,7 @@ const TARGET_EVENTS = [
   { type: 'turn/start', seq: 8, time: 1750000007000, data: {} },
 ]
 
-function makeCtx({ sessions = SESSIONS, liveEvents = TARGET_EVENTS, promptImpl, state, stateImpl, registry } = {}) {
+function makeCtx({ sessions = SESSIONS, liveEvents = TARGET_EVENTS, promptImpl, state, stateImpl, registry, eventImpl } = {}) {
   const promptCalls = []
   const eventCalls = []
   const stateCalls = []
@@ -80,6 +80,7 @@ function makeCtx({ sessions = SESSIONS, liveEvents = TARGET_EVENTS, promptImpl, 
       },
       async events(request) {
         eventCalls.push(request)
+        if (eventImpl) return eventImpl(request)
         return {
           records: liveEvents.map((event) => ({ type: 'event', event })),
           hasMore: false,
@@ -590,4 +591,71 @@ test('dialog tools: 每个工具都声明宿主要求的 output { schema, render
     assert.ok(tool.output && typeof tool.output.schema === 'object', `${tool.name} 缺 output.schema`)
     assert.equal(typeof tool.output.render, 'function', `${tool.name} 缺 output.render`)
   }
+})
+
+test('dialog read: 子会话按 durable parent 地址读取（自动解析父会话）', async (t) => {
+  const sessions = [
+    { sessionId: 'S-parent', cwd: WORKSPACE, projections: { values: { title: '父会话' } } },
+    { sessionId: 'S-child', parentSessionId: 'S-parent', origin: 'subagent', cwd: WORKSPACE, projections: { values: { title: '子会话' } } },
+  ]
+  const { ctx, eventCalls } = makeCtx({
+    sessions,
+    eventImpl: async (request) => {
+      if (request.address.kind === 'session') {
+        throw new Error('session/agent-busy: subagent Sessions require their durable parent address')
+      }
+      return { records: TARGET_EVENTS.map((event) => ({ type: 'event', event })), hasMore: false, cursor: null }
+    },
+  })
+  const { readTool } = makeTools({ ctx, homeDir: tempHome(t) })
+  const result = await readTool.execute({ session_id: 'S-child', limit: 3 }, EXEC)
+  assert.equal(result.source, 'controller-subagent')
+  assert.equal(result.durable_parent, 'S-parent')
+  assert.equal(result.target.parent_session_id, 'S-parent')
+  assert.equal(result.count, 3)
+  assert.deepEqual(
+    eventCalls.map((call) => call.address),
+    [{ kind: 'subagent', parentSessionId: 'S-parent', childSessionId: 'S-child', mode: 'unknown' }],
+  )
+})
+
+test('dialog read: parent_session_id 显式传入时直接用子会话地址', async (t) => {
+  const sessions = [
+    { sessionId: 'S-child2', parentSessionId: 'S-parent2', origin: 'subagent', cwd: WORKSPACE, projections: { values: { title: '子会话2' } } },
+  ]
+  const addresses = []
+  const { ctx } = makeCtx({
+    sessions,
+    eventImpl: async (request) => {
+      addresses.push(request.address)
+      return { records: [], hasMore: false, cursor: null }
+    },
+  })
+  const { readTool } = makeTools({ ctx, homeDir: tempHome(t) })
+  const result = await readTool.execute(
+    { session_id: 'S-child2', parent_session_id: 'S-parent-explicit', limit: 2 },
+    EXEC,
+  )
+  assert.equal(result.source, 'controller-subagent')
+  assert.equal(result.durable_parent, 'S-parent-explicit')
+  assert.deepEqual(addresses, [
+    { kind: 'subagent', parentSessionId: 'S-parent-explicit', childSessionId: 'S-child2', mode: 'unknown' },
+  ])
+})
+
+test('dialog read: 子会话缺父地址时返回结构化 E_NO_PARENT_ADDRESS', async (t) => {
+  const sessions = [
+    { sessionId: 'S-orphan', origin: 'subagent', cwd: WORKSPACE, projections: { values: { title: '孤儿会话' } } },
+  ]
+  const { ctx } = makeCtx({
+    sessions,
+    eventImpl: async (request) => {
+      if (request.address.kind === 'session') {
+        throw new Error('session/agent-busy: subagent Sessions require their durable parent address')
+      }
+      return { records: [], hasMore: false, cursor: null }
+    },
+  })
+  const { readTool } = makeTools({ ctx, homeDir: tempHome(t) })
+  await expectCode(readTool.execute({ session_id: 'S-orphan' }, EXEC), 'E_NO_PARENT_ADDRESS')
 })
