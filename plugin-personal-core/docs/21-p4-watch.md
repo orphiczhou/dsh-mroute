@@ -423,3 +423,23 @@ BACKOFF ──退避到期──> IDLE
 - **多 check/digest 配置**：一个 watcher 支持多个 check 组合（AND/OR），以及「连续 N 次命中才提醒」。
 - **UI**：浮窗「值守」页（列表/最近事件/暂停），与设置页 `watch` 块。
 - **持久化并发**：跨进程锁、事件 fsync 策略。
+
+## P7.12 值守 home 改为顶层会话（2026-12-13）
+
+**现象**：值守会话不可见，且被建成启用它的会话（lead）下面的子会话（origin=subagent）。
+
+**根因**：
+1. `cordis.patch.yml` 的 `watch.parent_session_id` 是 12-11 联调的遗留值（指向 lead 会话 `session-141d54ca-...`）；
+2. runner 在显式 parent 下走 `subagents.startActivation`（provider=spawn、delivery=parent），生成的子会话不进 DSH 侧栏，也被浮窗 staff 的 `origin=subagent` 过滤排除，因此「哪都看不到」。
+
+**语义**：watch 是 60s 条件轮询（不是墙钟定时任务）；它需要的是一个稳定的执行 home 会话，而不是每次命中都新建。
+
+**改动**（`lib/watch/runner.js` / `index.js`）：
+- 无 `parent_session_id` 时默认在参谋长工作区建**顶层会话**：`sessionController.create({ workspaceId })` → `rename('值守')` → 绑定 state；投递用 `resolveAgent → followup`；
+- 历史 subagent home 一次性迁移：建 root → `workspaceRegistry.archiveSession(旧 child)` → 绑定新 id（`watcher.notify` 事件带 `migrated`）；
+- `parent_session_id` 仅在显式配置时保留旧「子会话 home」语义（调试用，不推荐）；
+- `startWatchLoop(ctx, config, { homeCwd })`；cwd 解析顺序 = `options.homeCwd` → `watch.home_cwd` → `assistant_workspace` → `watch.cwd`，保证 home 落在 `D:\DSH助理`（侧栏与 staff 都能看到）。
+
+**验证**：watch 单测 26/26（新增「默认建 root」「遗留迁移 + archive」「watchHomeCwd」三组）；全量 selfcheck 271/271；真机重载后 `events.jsonl` 出现 `watcher.notify via=spawn-root`，`watch_session_id` 指向新的 `session-...`，其 header `origin` 为空、`cwd=D:\DSH助理`。
+
+**真机验证（2026-12-13 19:11）**：临时加 fs-changed watcher 触发一次命中，事件流出现 `watcher.notify {via:"spawn-root", session_id:"session-f1fc7f6c-cbad-49a7-b47b-e2e545008c20", migrated:"3d4b3be8-6519-4d4c-9e89-3678a1eeed41"}`；新 home 会话 title=值守、cwd=D:\DSH助理、parent=null、origin=null、live=true；旧 hidden 子会话已从会话表消失（归档生效）；新会话 15s 内收到简报并自查回报；`watchers.json.meta.watch_session_id` 已重绑到新会话。

@@ -24,6 +24,7 @@ import {
   stopWatchLoop,
   backoffSeconds,
   makeWatchMessage,
+  watchHomeCwd,
 } from '../lib/watch/runner.js'
 import { createWatchTools } from '../lib/watch/tools.js'
 
@@ -531,6 +532,109 @@ test('投递消息形状：source.kind 固定，绝不伪装 user 自发消息',
   assert.equal(message.source.form, 'notice')
   assert.equal(message.content[0].type, 'text')
   assert.equal(message.source.summary, 's')
+})
+
+test('未配置 parent：默认新建顶层值守会话（assistant 工作区），不再 spawn 子会话', async () => {
+  const home = tmpHome()
+  const root = fakeAgent('session-root-1')
+  const creates = []
+  const renames = []
+  const ctx = {
+    get(name) {
+      if (name === 'sessionController') {
+        return {
+          create: async (request) => { creates.push(request); return { sessionId: 'session-root-1' } },
+          rename: async (request) => { renames.push(request); return { title: request.title } },
+          resolveAgent: async () => ({ agent: root }),
+        }
+      }
+      if (name === 'workspaceRegistry') {
+        return {
+          resolveByPath: async (value) => ({ id: 'ws-assistant', path: value }),
+          archiveSession: async () => {},
+        }
+      }
+      if (name === 'agents') return { list: () => [], get: () => undefined, current: undefined }
+      if (name === 'jobs') return { list: async () => [{ id: 'j1', status: 'failed' }] }
+      return undefined
+    },
+    logger: { warn() {} },
+  }
+  const { loop } = makeLoop(ctx, home, { now: () => T0 })
+  loop.state.add({ id: 'jobs', kind: 'job-failed', interval_sec: 60, cooldown_sec: 0, max_per_day: 10 })
+
+  const summary = await loop.tick()
+  assert.equal(summary.notified, 1, JSON.stringify(summary))
+  assert.equal(creates.length, 1)
+  assert.equal(creates[0].workspaceId, 'ws-assistant')
+  assert.equal(creates[0].agentPreset, 'chief')
+  assert.equal('cwd' in creates[0], false) // 命中工作区时只给 workspaceId
+  assert.equal(renames.length, 1)
+  assert.equal(renames[0].title, '值守')
+  assert.equal(loop.state.watchSessionId(), 'session-root-1')
+  assert.equal(root.calls.length, 1)
+  assert.equal(root.calls[0].type, 'followup')
+  const notify = loop.state.readEvents(20).find((e) => e.type === 'watcher.notify')
+  assert.equal(notify.via, 'spawn-root')
+  assert.equal(notify.session_id, 'session-root-1')
+  loop.stop()
+})
+
+test('12-11 遗留子会话 home：无 parent 配置时迁移为顶层会话并归档旧 child', async () => {
+  const home = tmpHome()
+  const root = fakeAgent('session-root-2')
+  const archived = []
+  const sent = []
+  const creates = []
+  const ctx = {
+    get(name) {
+      if (name === 'sessionController') {
+        return {
+          create: async (request) => { creates.push(request); return { sessionId: 'session-root-2' } },
+          rename: async () => ({ title: '值守' }),
+          resolveAgent: async (id) => {
+            if (id === 'legacy-child' || id === 'session-legacy-child') {
+              return { error: { code: 'session/agent-busy' } }
+            }
+            return { agent: root }
+          },
+        }
+      }
+      if (name === 'workspaceRegistry') {
+        return {
+          resolveByPath: async (value) => ({ id: 'ws-assistant', path: value }),
+          archiveSession: async (id) => { archived.push(id) },
+        }
+      }
+      if (name === 'agents') return { list: () => [], get: () => undefined, current: undefined }
+      if (name === 'subagents') return { sendMessage: async (...args) => { sent.push(args) } }
+      if (name === 'jobs') return { list: async () => [{ id: 'j1', status: 'failed' }] }
+      return undefined
+    },
+    logger: { warn() {} },
+  }
+  const { loop } = makeLoop(ctx, home, { now: () => T0 })
+  loop.state.setWatchSession('legacy-child')
+  loop.state.add({ id: 'jobs', kind: 'job-failed', interval_sec: 60, cooldown_sec: 0, max_per_day: 10 })
+
+  const summary = await loop.tick()
+  assert.equal(summary.notified, 1, JSON.stringify(summary))
+  assert.equal(creates.length, 1)
+  assert.equal(archived.length, 1)
+  assert.equal(archived[0], 'session-legacy-child')
+  assert.equal(sent.length, 0) // 不再走子会话路由
+  assert.equal(root.calls.length, 1)
+  assert.equal(loop.state.watchSessionId(), 'session-root-2')
+  const notify = loop.state.readEvents(20).find((e) => e.type === 'watcher.notify')
+  assert.equal(notify.migrated, 'session-legacy-child')
+  loop.stop()
+})
+
+test('watchHomeCwd：home_cwd → assistant_workspace → watch.cwd', () => {
+  assert.equal(watchHomeCwd({}, { watch: { home_cwd: 'D:\\home-a', cwd: 'D:\\fallback' } }), 'D:\\home-a')
+  assert.equal(watchHomeCwd({}, { assistant_workspace: 'D:\\DSH助理', watch: { cwd: 'D:\\fallback' } }), 'D:\\DSH助理')
+  assert.equal(watchHomeCwd({}, { watch: { cwd: 'D:\\fallback' } }), 'D:\\fallback')
+  assert.equal(watchHomeCwd({}, { watch: {} }, { homeCwd: 'D:\\explicit' }), 'D:\\explicit')
 })
 
 /* 小工具：登记 loop 以便失败时也尽量停掉（不在断言前跑） */

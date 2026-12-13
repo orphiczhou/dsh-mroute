@@ -257,6 +257,11 @@ export function targetPreset(config) {
 export async function resolveWatchTarget(ctx, state, config) {
   const existing = await findWatchAgent(ctx, state, config)
   if (existing?.subagentTarget) {
+    // 12-11 联调遗留：没有显式 parent_session_id 时，历史 home 若还是某个会话的子会话，
+    // 按「顶层 home」迁移（建 root → 旧 child 归档），不再继续把值守挂在别人的会话下。
+    if (configuredParentId(config) === '') {
+      return { needsRootCreate: true, via: 'root', migrateFrom: existing.subagentTarget }
+    }
     return { subagentTarget: existing.subagentTarget, via: 'subagent' }
   }
   if (existing) return { agent: existing, via: 'watch_session' }
@@ -272,6 +277,11 @@ export async function resolveWatchTarget(ctx, state, config) {
     }
     return { needsCreate: true, parent: parent.agent, via: 'parent' }
   }
+
+  // 默认 home：assistant 工作区的顶层会话（不用 self，也不做无主 spawn）。
+  // 只有 sessionController.create 可用时才走这条路；否则保留 self 兜底并明确揭示。
+  const sc = serviceOf(ctx, 'sessionController')
+  if (typeof sc?.create === 'function') return { needsRootCreate: true, via: 'root' }
 
   const self = selfAgent(ctx)
   if (self) return { agent: self, via: 'self' }
@@ -327,6 +337,75 @@ async function createWatchChild(ctx, state, config, brief, parent) {
   return { error: `新建值守会话失败：${errorMessage(lastError)}` }
 }
 
+/** 值守 home 的 cwd：options.homeCwd → watch.home_cwd → 插件 assistant_workspace → watch.cwd。 */
+export function watchHomeCwd(ctx, config, options = {}) {
+  const explicit = options?.homeCwd ?? pickWatchOption(config, 'home_cwd', '')
+  const value = typeof explicit === 'string' ? explicit.trim() : ''
+  if (value !== '') return value
+  try {
+    const assistant = readConfigValue(config?.assistant_workspace)
+    if (typeof assistant === 'string' && assistant.trim() !== '') return assistant.trim()
+  } catch { /* Config 形态不标准时回落到 watch.cwd */ }
+  return String(pickWatchOption(config, 'cwd', process.cwd()))
+}
+
+/**
+ * 新建「顶层」值守 home 会话（P7.12）。
+ * 值守会话必须是 assistant 工作区里的普通会话：出现在 DSH 侧栏与参谋长 staff 列表，
+ * 不挂在启用它的工作会话下面当子会话（2026-12-11 实测遗留：parent_session_id 指向
+ * lead 会话 → 子会话 origin=subagent → 两处列表都看不到）。
+ * @returns {Promise<{created?: boolean, sessionId?: string, agent?: object, error?: string}>}
+ */
+async function createWatchRoot(ctx, state, config, brief, result, options = {}) {
+  const sc = serviceOf(ctx, 'sessionController')
+  if (typeof sc?.create !== 'function') return { error: 'sessionController.create 不可用（无法新建顶层值守会话）' }
+  const cwd = watchHomeCwd(ctx, config, options)
+  const wsr = serviceOf(ctx, 'workspaceRegistry')
+  let workspace
+  try { workspace = await wsr?.resolveByPath?.(cwd) } catch { workspace = undefined }
+  const preset = targetPreset(config)
+  let created
+  try {
+    created = await sc.create({
+      ...(workspace?.id ? { workspaceId: workspace.id } : { cwd }),
+      ...(preset ? { agentPreset: preset } : {}),
+    })
+  } catch (error) {
+    return { error: `新建顶层值守会话失败：${errorMessage(error)}` }
+  }
+  const sessionId = created?.sessionId
+  if (typeof sessionId !== 'string' || sessionId === '') {
+    return { error: '新建顶层值守会话失败：sessionController.create 未返回 sessionId' }
+  }
+  state.setWatchSession(sessionId)
+  const title = String(pickWatchOption(config, 'title', '值守') || '值守')
+  try { await sc.rename?.({ sessionId, title }) } catch { /* 标题只是便利，失败不影响投递 */ }
+  let agent
+  try {
+    const resolved = await sc.resolveAgent(sessionId)
+    agent = resolved?.agent ?? resolved
+  } catch { agent = undefined }
+  if (!isAgentLike(agent)) return { created: true, sessionId, error: '值守会话已创建，但拿不到可 followup 的 agent' }
+  agent.followup(makeWatchMessage(brief, result))
+  return { created: true, sessionId, agent }
+}
+
+/** 旧子会话 home 一次性退役：尽力归档，失败不影响新 home 投递。 */
+async function retireSubagentHome(ctx, sessionId) {
+  const wsr = serviceOf(ctx, 'workspaceRegistry')
+  if (typeof wsr?.archiveSession !== 'function') return false
+  const candidates = sessionId.startsWith('session-')
+    ? [sessionId, sessionId.slice('session-'.length)]
+    : [`session-${sessionId}`, sessionId]
+  for (const id of candidates) {
+    try {
+      await wsr.archiveSession(id)
+      return true
+    } catch { /* 换另一种 id 形态再试 */ }
+  }
+  return false
+}
+
 function quietFor(watcher, config) {
   const own = watcher?.quiet_hours
   if (own) return own
@@ -363,6 +442,22 @@ async function deliver(loop, watcher, result, { wake }) {
     state.recordWake()
     state.recordNotify(watcher.id)
     return { ok: true, kind: 'subagent', sessionId: target.subagentTarget, via: target.via }
+  }
+
+  if (target.needsRootCreate) {
+    if (!wake) return { ok: false, error: '预算耗尽且无现有值守会话可 inject（不会自动新建）' }
+    const root = await createWatchRoot(ctx, state, config, brief, result, loop.options || {})
+    if (root.error) return { ok: false, error: root.error }
+    if (target.migrateFrom) await retireSubagentHome(ctx, target.migrateFrom)
+    state.recordWake()
+    state.recordNotify(watcher.id)
+    return {
+      ok: true,
+      kind: 'spawn-root',
+      sessionId: root.sessionId,
+      via: 'root',
+      migrated: target.migrateFrom ?? null,
+    }
   }
 
   if (!wake) {
@@ -421,6 +516,7 @@ export function startWatchLoop(ctx, config = {}, options = {}) {
     ctx,
     config,
     state,
+    options,
     now,
     homeDir,
     intervalMs,
@@ -637,6 +733,7 @@ export async function runOneWatcher(loop, watcher, nowMs) {
       id: watcher.id,
       session_id: delivered.sessionId ?? null,
       via: delivered.kind,
+      ...(delivered.migrated ? { migrated: delivered.migrated } : {}),
       fingerprint: result.fingerprint,
       summary: result.summary,
     })

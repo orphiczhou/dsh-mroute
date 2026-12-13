@@ -362,7 +362,7 @@ export async function apply(ctx, config) {
       logger.warn?.(`[personal-core] 值守工具注册跳过: ${errorMessage(error)}`)
     }
     try {
-      const loop = startWatchLoop(ctx, config)
+      const loop = startWatchLoop(ctx, config, { homeCwd: assistantWorkspacePath })
       ctx.effect(() => () => {
         try { loop.stop() } catch { /* 尽力停 */ }
         stopWatchLoop()
