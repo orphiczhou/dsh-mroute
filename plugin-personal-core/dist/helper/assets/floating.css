@@ -1,0 +1,3129 @@
+:root {
+  color-scheme: light;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  --ball: 72px;
+  --composer-height: var(--ball);
+  --prompt-line: 20px;
+  --prompt-pad: 12px;
+  --composer-max: calc(var(--ball) + var(--prompt-line) * 3);
+  --chrome: 12px;
+  --panel-radius: 36px;
+  --selection-chip: 28px;
+  /* One gutter for every panel edge: the composer plate, the control bar and the side
+   * pane all align to it, so the chrome reads as one frame instead of stacked boxes. */
+  --pad: 16px;
+  /* Control bar height: two 28px rows (navigation / current model) plus a 6px gap.
+   * The transcript and the side pane start below this block, so they share one
+   * baseline and a cached pixel value is never needed. */
+  --hdr-h: 62px;
+  /* Width of the right-hand sessions/projects sidebar; the transcript gives up the
+   * same amount so both panes share one layer instead of overlapping. */
+  /* vw, not %: a percentage inside a custom property is resolved against whichever
+   * element consumes it, so the sidebar (positioned) and the transcript (flex item) would
+   * compute two different widths and overlap by a few pixels. */
+  --sidebar-w: clamp(150px, 36vw, 240px);
+  /* Shell chrome keeps the fork's exact palette — the bar must match the
+   * original ball window pixel for pixel. Chat content styles itself through
+   * the --dsw-* token sheets (theme.css) instead of these variables. */
+  --black: #111111;
+  --white: #ffffff;
+  --input-bg: #eeeeee;
+  --border: #8a8a93;
+  --pin: #5c5c66;
+  --error: #a33;
+  --ball-shadow: 0 3px 8px rgba(17, 17, 17, 0.32);
+  --panel-shadow: 0 4px 8px rgba(17, 17, 17, 0.22);
+  /* Bookmark strip: reserved window width and per-conversation attribution hues. */
+  --strip-w: 0px;
+  /* Height of the screenshot attachment card above the composer. */
+  --lasso-chip: 60px;
+  /* Offset of the panel's far edge: its own chrome plus the reserved strip. The panel
+   * and the strip are both placed from this one value, so they cannot drift apart. */
+  --panel-left: calc(var(--chrome) + var(--strip-w));
+  /* How far the chips slide underneath the panel edge: the tucked-ribbon look. */
+  --strip-tuck: 12px;
+  --agent-c0: #3573d0;
+  --agent-c1: #0f9b8e;
+  --agent-c2: #d9730d;
+  --agent-c3: #7a5af5;
+}
+
+body[data-ds-dark-theme] {
+  color-scheme: dark;
+  --black: rgb(249, 250, 251);
+  --white: rgb(21, 21, 23);
+  --input-bg: rgb(35, 35, 36);
+  --border: rgba(255, 255, 255, 0.16);
+  --pin: rgb(151, 157, 166);
+  --error: rgb(242, 90, 90);
+  --ball-shadow: 0 3px 8px rgba(0, 0, 0, 0.48);
+  --panel-shadow: 0 4px 8px rgba(0, 0, 0, 0.45);
+  --agent-c0: #6ea8ff;
+  --agent-c1: #45d0c2;
+  --agent-c2: #ffb066;
+  --agent-c3: #b39cff;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Transcript prose selects and copies like the main window; the interactive
+ * chrome inside (buttons, tool toggles) stays selection-free. */
+#transcript {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
+}
+
+#transcript button {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#panel {
+  position: absolute;
+  inset: var(--chrome);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: var(--pad) var(--pad) calc(var(--composer-height) + 10px);
+  color: var(--black);
+  background: var(--white);
+  border-radius: var(--panel-radius);
+  opacity: 0;
+  transform-origin: var(--origin-x) var(--origin-y);
+  transform: scale(0.18);
+  pointer-events: none;
+  transition: none;
+}
+
+body.expand-left {
+  --origin-x: 100%;
+}
+
+body.expand-right {
+  --origin-x: 0%;
+}
+
+body.expand-up {
+  --origin-y: 100%;
+}
+
+body.expand-down {
+  --origin-y: 0%;
+}
+
+body.expanded #panel {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+  border: 1px solid var(--border);
+  box-shadow: var(--panel-shadow);
+}
+
+/* With the strip reserved, only the panel's far edge moves in: the near edge stays on
+ * the ball's chrome, so the ball is always wrapped by the panel and the panel keeps its
+ * place on screen (the window grows on the far side instead). The strip fills the
+ * remaining far edge and its chips align against the panel. */
+body.has-strip.strip-left #panel {
+  left: var(--panel-left);
+  right: var(--chrome);
+}
+
+body.has-strip.strip-right #panel {
+  right: var(--panel-left);
+  left: var(--chrome);
+}
+
+#agent-strip {
+  position: absolute;
+  /* Start below the panel's rounded corner, like ribbons tucked behind a card. */
+  top: calc(var(--chrome) + var(--panel-radius));
+  bottom: var(--chrome);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+#agent-strip[hidden] {
+  display: none;
+}
+
+/* The far edge of the container reaches under the panel by --strip-tuck, so the
+ * right-aligned chips disappear behind the panel edge instead of floating
+ * beside it. Its width comes from the panel's own offset, so a chip always keeps
+ * its place next to the panel. */
+body.has-strip.strip-left #agent-strip {
+  left: 0;
+  width: calc(var(--panel-left) + var(--strip-tuck));
+  align-items: flex-end;
+}
+
+body.has-strip.strip-right #agent-strip {
+  right: 0;
+  width: calc(var(--panel-left) + var(--strip-tuck));
+  align-items: flex-start;
+}
+
+.agent-chip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  flex: none;
+  width: 64px;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--agent-color, var(--pin));
+  border-radius: 10px;
+  background: var(--white);
+  color: var(--black);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(17, 17, 17, 0.18);
+  /* Shrinking waits out the pointer leaving; growing is immediate. */
+  transition: width 160ms ease 200ms;
+}
+
+.agent-chip:hover,
+.agent-chip:focus-within {
+  width: 100%;
+  transition-delay: 0ms;
+}
+
+/* The click that opens the session. It carries the whole row minus the dismiss control, so the
+ * chip still reads as one target while the × stays a target of its own. */
+.agent-chip-open {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  text-align: left;
+  cursor: pointer;
+  /* The collapsed row is narrower than its contents, so the tail clips here instead of
+   * painting over the dismiss control that shares the row. */
+  overflow: hidden;
+}
+
+.agent-chip-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--agent-color, var(--pin));
+}
+
+.agent-chip[data-state="stopped"] .agent-chip-status {
+  color: var(--pin);
+}
+
+.agent-chip[data-state="ended"] .agent-chip-status {
+  color: var(--error);
+}
+
+.agent-spinner {
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border: 2px solid color-mix(in srgb, var(--agent-color, var(--pin)) 30%, transparent);
+  border-top-color: var(--agent-color, var(--pin));
+  border-radius: 50%;
+  animation: agent-spin 900ms linear infinite;
+}
+
+@keyframes agent-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.agent-chip-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--pin);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-chip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.agent-chip:hover .agent-chip-name,
+.agent-chip:focus-within .agent-chip-name {
+  opacity: 1;
+}
+
+/* A finished stretch the user has not looked at yet: one click removes the chip without opening
+ * the main window. Visible in the expanded row, which is what a hover produces. */
+.agent-chip-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--pin);
+  cursor: pointer;
+}
+
+.agent-chip-dismiss:hover,
+.agent-chip-dismiss:focus-visible {
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+  color: var(--error);
+}
+
+/* The collapsed row cannot hold status + elapsed + ×, and a half-cut digit beside the × reads as a
+ * glitch. The elapsed time is what steps aside; the tooltip and the expanded row still carry it. */
+.agent-chip[data-dismiss="true"]:not(:hover):not(:focus-within) .agent-chip-time {
+  display: none;
+}
+
+/* The composer is pinned to the window's bottom edge in every expansion direction,
+ * so the chip row above it only ever costs bottom padding. */
+body.has-selection-chip #panel {
+  padding-bottom: calc(var(--composer-height) + var(--selection-chip) + 10px);
+}
+
+/* The composer's rounded plate sits on the bottom edge in every direction. It takes the
+ * composer's own box (same gutters, same ball offset), so it never reads as a full-width
+ * bar sliding under the ball or under the transcript. */
+#panel::after {
+  content: "";
+  position: absolute;
+  left: var(--pad);
+  right: var(--pad);
+  bottom: 0;
+  height: var(--composer-height);
+  border-radius: calc(var(--ball) / 2);
+  background: var(--input-bg);
+}
+
+body.expand-up.expand-left #panel::after {
+  right: calc(var(--pad) + var(--ball) + var(--chrome));
+}
+
+body.expand-up.expand-right #panel::after {
+  left: calc(var(--pad) + var(--ball) + var(--chrome));
+}
+
+body.pinned #panel {
+  border-color: var(--pin);
+  box-shadow: 0 0 0 3px var(--pin);
+}
+
+#history,
+#new-conversation,
+#permission {
+  position: absolute;
+  top: 12px;
+  z-index: 2;
+}
+
+body.expand-down #history,
+body.expand-down #new-conversation,
+body.expand-down #permission {
+  top: auto;
+  bottom: 12px;
+}
+
+#history,
+#new-conversation {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  color: var(--black);
+  background: var(--input-bg);
+  cursor: pointer;
+}
+
+#history {
+  left: 12px;
+}
+
+#new-conversation {
+  right: 12px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+#permission {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+#permission-button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 120px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 8px;
+  color: var(--black);
+  background: var(--input-bg);
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+#permission-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#permission-button svg {
+  flex: none;
+  width: 10px;
+  height: 10px;
+}
+
+#permission-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%);
+  margin: 0;
+  border-radius: 10px;
+  padding: 4px;
+  list-style: none;
+  background: var(--white);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+}
+
+body.expand-down #permission-menu {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+#permission-menu button {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: var(--black);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: left;
+  white-space: nowrap;
+}
+
+#permission-menu button[aria-selected="true"] {
+  background: var(--input-bg);
+}
+
+#history svg {
+  width: 16px;
+  height: 16px;
+}
+
+#transcript,
+#history-list,
+#question {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 0;
+}
+
+#question {
+  flex: 0 0 auto;
+  max-height: 55%;
+}
+
+#transcript iframe {
+  display: block;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: var(--white);
+}
+
+#transcript[hidden],
+#history-list[hidden],
+#question[hidden] {
+  display: none;
+}
+
+/* The "jump to latest" pill. It is positioned from the transcript's own bottom edge by
+ * shell.js, so it sits above the composer and any selection/lasso chips in either
+ * expand direction. */
+#transcript-jump {
+  position: absolute;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border: 1px solid var(--pin);
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--black);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  cursor: pointer;
+}
+
+#transcript-jump:hover {
+  background: var(--input-bg);
+}
+
+#transcript-jump[hidden] {
+  display: none;
+}
+
+/* shell.js toggles `has-jump-pill` while the "jump to latest" pill is shown. Park the pill
+ * in the band between the transcript and the composer instead of floating it over the last
+ * lines: the status strip keeps a right gutter so the two never collide, and the inline
+ * right/bottom that shell.js writes are overridden here. */
+body.has-jump-pill #transcript-jump {
+  right: 12px !important;
+  bottom: calc(var(--composer-height) + 22px) !important;
+}
+
+body.has-jump-pill #status {
+  padding-right: 86px;
+}
+
+body.has-sidebar.has-jump-pill #transcript-jump {
+  right: calc(var(--sidebar-w) + 24px) !important;
+}
+
+/* The chrome buttons park on the side away from the composer; keep the
+ * transcript clear of that band so rows never slide under them. */
+body.expand-up #transcript {
+  padding-top: 0;
+}
+
+.history-row {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 14px;
+  text-align: left;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--black);
+  background: var(--white);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.history-row.current {
+  border-color: var(--black);
+  background: var(--input-bg);
+}
+
+.history-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--pin);
+}
+
+#status {
+  /* A fixed one-line strip under the transcript: reporting must never shift the
+   * conversation up or down when the agent starts and stops talking. */
+  flex: 0 0 auto;
+  height: 16px;
+  margin: 0;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pin);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One inline notice for a locked control: just under the two-row control header (--hdr-h now
+ * covers both rows), centered over the conversation, gone on its own. Never a dialog — the
+ * click it answers was a stray one. */
+#hint {
+  position: absolute;
+  z-index: 3;
+  top: calc(var(--pad) + var(--hdr-h) + 4px);
+  left: 50%;
+  max-width: calc(100% - 40px);
+  box-sizing: border-box;
+  transform: translateX(-50%);
+  margin: 0;
+  border-radius: 999px;
+  padding: 7px 14px;
+  color: var(--black);
+  background: var(--input-bg);
+  box-shadow: 0 4px 16px rgba(17, 17, 17, 0.18);
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: center;
+}
+
+#hint[hidden] {
+  display: none;
+}
+
+/* The two conversation-switch controls while this conversation's agent holds a turn. The action
+ * still runs so the notice can explain itself; see the click guards in shell.js. */
+body.work-locked #history,
+body.work-locked #new-conversation {
+  opacity: 0.45;
+}
+
+#composer {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  bottom: 0;
+  left: 16px;
+  right: 16px;
+  height: var(--composer-height);
+  padding: 0 12px;
+}
+
+/* Ball in a bottom corner: the input row ends before the ball instead of running
+ * underneath it. */
+body.expand-up.expand-left #composer {
+  right: calc(16px + var(--ball) + var(--chrome));
+}
+
+body.expand-up.expand-right #composer {
+  left: calc(16px + var(--ball) + var(--chrome));
+}
+
+/* P3 R8: the decorative voice-input meter (#voice-meter) was removed from the
+ * DOM; its rules went with it. Transcription state is the mic button badge. */
+
+body.running #composer,
+body.asking #composer,
+body.tcc-gating #composer,
+body.running #selection-chip,
+body.asking #selection-chip,
+body.tcc-gating #selection-chip {
+  visibility: hidden;
+}
+
+#selection-chip {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: var(--selection-chip);
+  width: calc(100% - var(--ball) - 28px);
+  padding: 0 12px;
+  color: var(--pin);
+  background: var(--input-bg);
+  border-radius: 999px;
+}
+
+#selection-chip[hidden] {
+  display: none;
+}
+
+body.expand-left #selection-chip {
+  left: 16px;
+}
+
+body.expand-right #selection-chip {
+  right: 16px;
+}
+
+/* Strip-side anchors: the chip spans the panel, not the widened window. */
+body.has-strip.strip-left #selection-chip {
+  left: calc(var(--strip-w) + 16px);
+  width: calc(100% - var(--strip-w) - var(--ball) - 28px);
+}
+
+body.has-strip.strip-right #selection-chip {
+  right: calc(var(--strip-w) + 16px);
+  width: calc(100% - var(--strip-w) - var(--ball) - 28px);
+}
+
+body.expand-up #selection-chip {
+  bottom: var(--composer-height);
+}
+
+body.expand-down #selection-chip {
+  bottom: var(--composer-height);
+}
+
+#selection-chip-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+#selection-chip-dismiss {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  color: var(--pin);
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.question-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.question-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.question-heading-text {
+  flex: 1;
+  min-width: 0;
+}
+
+#question-eyebrow {
+  margin: 0 0 4px;
+  font-size: 11px;
+  color: var(--pin);
+}
+
+#question-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+#question-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--pin);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+#question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.question-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 8px 12px;
+  text-align: left;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--black);
+  background: var(--white);
+  cursor: pointer;
+}
+
+.question-option.selected {
+  border-color: var(--black);
+  background: var(--input-bg);
+}
+
+.question-option-mark {
+  flex: none;
+  width: 16px;
+  font-size: 12px;
+  color: var(--pin);
+}
+
+.question-option-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.question-option-label {
+  overflow-wrap: anywhere;
+}
+
+.question-option-description {
+  width: 100%;
+  font-size: 12px;
+  color: var(--pin);
+  overflow-wrap: anywhere;
+}
+
+.question-recommended {
+  font-size: 11px;
+  color: var(--pin);
+}
+
+#question-custom {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--black);
+  background: var(--white);
+  resize: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+#question-custom:focus {
+  outline: none;
+  border-color: var(--black);
+}
+
+#question-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--error);
+}
+
+.question-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.question-pager,
+.question-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#question-progress {
+  font-size: 12px;
+  color: var(--pin);
+}
+
+#question-cancel,
+#question-prev,
+#question-next-nav,
+#question-skip,
+#question-continue {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--black);
+  background: var(--white);
+  cursor: pointer;
+}
+
+#question-continue {
+  border-color: var(--black);
+  color: var(--white);
+  background: var(--black);
+}
+
+#question-cancel:disabled,
+#question-prev:disabled,
+#question-next-nav:disabled,
+#question-skip:disabled,
+#question-continue:disabled {
+  cursor: default;
+}
+
+#question-continue:disabled {
+  border-color: var(--border);
+  color: var(--pin);
+  background: var(--input-bg);
+}
+
+#input-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+#prompt {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border: 0;
+  padding: var(--prompt-pad) 8px;
+  color: var(--black);
+  background: transparent;
+  outline: none;
+  font: inherit;
+  /* P3 R7: the prompt text follows the host content font size times the local
+   * font scale; the line step keeps the 10:7 ratio so the height math holds. */
+  font-size: calc(var(--dsh-content-font-size, 14px) * var(--prompt-font-scale, 1));
+  line-height: calc(var(--dsh-content-font-size, 14px) * var(--prompt-font-scale, 1) * 1.4286);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* The composer always sits at the bottom and steps aside from a corner ball with its own
+ * gutters, so the text never has to wrap around the ball: no float hole, no shape-outside,
+ * no per-direction padding. The input area keeps one inner gutter (voice button). */
+#prompt::before {
+  content: none;
+}
+
+#prompt.prompt-empty::after {
+  content: attr(data-placeholder);
+  color: var(--pin);
+  line-height: calc(var(--ball) - 2 * var(--prompt-pad));
+}
+
+#ball {
+  position: absolute;
+  z-index: 1;
+  top: var(--chrome);
+  left: var(--chrome);
+  width: var(--ball);
+  height: var(--ball);
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--black);
+  box-shadow: var(--ball-shadow);
+  cursor: grab;
+}
+
+body.expand-left #ball {
+  left: auto;
+  right: var(--chrome);
+}
+
+body.expand-right #ball {
+  right: auto;
+  left: var(--chrome);
+}
+
+body.expand-up #ball {
+  top: auto;
+  bottom: var(--chrome);
+}
+
+body.expand-down #ball {
+  bottom: auto;
+  top: var(--chrome);
+}
+
+body.expanded #ball {
+  cursor: default;
+}
+
+/* The lasso handle: a small badge on the ball's outer corner. It is a sibling
+ * of #ball so a press never reaches the ball's move/pin gesture. */
+#lasso-ball {
+  position: absolute;
+  z-index: 4;
+  right: calc(var(--chrome) + 2px);
+  /* The quota satellite stretches this pill to ~72px wide; keep it inside the panel's
+   * bottom edge instead of letting it hang 10px below the rounded frame. */
+  bottom: calc(var(--pad) + 18px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 999px;
+  background: rgba(138, 138, 147, 0.8);
+  box-shadow: 0 2px 7px rgba(17, 17, 17, 0.35);
+  cursor: crosshair;
+  transition: transform 120ms ease, opacity 160ms ease;
+}
+
+/* The four shipped skins. The avatar skin takes its image from #ball-gif's src,
+ * which the page sets inline; the others are pure CSS. */
+#lasso-ball[data-skin="glass"] {
+  background: rgba(28, 28, 34, 0.52);
+  border-color: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(10px) saturate(1.25);
+}
+
+#lasso-ball[data-skin="theme"] {
+  background: #3b82f6;
+  border-color: rgba(255, 255, 255, 0.92);
+}
+
+#lasso-ball[data-skin="avatar"] {
+  background-color: rgba(28, 28, 34, 0.4);
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  border-color: rgba(255, 255, 255, 0.9);
+}
+
+/* With a balance on top of an avatar, a dark blend keeps the number readable. */
+#lasso-ball[data-skin="avatar"].has-balance {
+  background-color: rgba(0, 0, 0, 0.4);
+  background-blend-mode: multiply;
+}
+
+/* Balance mode grows the handle into a pill; the length is the floor, the text
+ * may widen it up to the window cap. */
+#lasso-ball.has-balance {
+  width: auto;
+  padding: 0 8px;
+}
+
+#lasso-balance {
+  display: none;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  /* The multi-channel chip text can exceed the pill's 72px cap (a balance reads
+   * "小米·¥57.93"); clip it inside the pill instead of spilling over the ball. */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#lasso-ball.has-balance #lasso-balance {
+  display: block;
+}
+
+#lasso-ball:hover {
+  transform: scale(1.1);
+}
+
+/* The master switch removes the handle; temporary states only dim it. */
+#lasso-ball.is-hidden {
+  display: none;
+}
+
+#lasso-ball.disabled,
+body.running #lasso-ball,
+body.asking #lasso-ball,
+body.tcc-gating #lasso-ball {
+  opacity: 0.42;
+  cursor: default;
+  transform: none;
+}
+
+body.expand-right #lasso-ball {
+  left: calc(var(--chrome) + 2px);
+  right: auto;
+}
+
+body.expand-down #lasso-ball {
+  top: calc(var(--chrome) + 2px);
+  bottom: auto;
+}
+
+body.docked #lasso-ball,
+body.lassoing #lasso-ball,
+body.lassoing #ball,
+body.lassoing #panel {
+  visibility: hidden;
+}
+
+/* Screenshot attachment above the composer. The selection chip, when both are
+ * present, sits above it so the newest attachment stays closest to the input. */
+#lasso-chip {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: var(--lasso-chip);
+  width: calc(100% - var(--ball) - 28px);
+  padding: 6px;
+  color: var(--pin);
+  background: var(--input-bg);
+  border-radius: 16px;
+}
+
+#lasso-chip[hidden] {
+  display: none;
+}
+
+body.running #lasso-chip,
+body.asking #lasso-chip,
+body.tcc-gating #lasso-chip {
+  visibility: hidden;
+}
+
+body.expand-left #lasso-chip {
+  left: 16px;
+}
+
+body.expand-right #lasso-chip {
+  right: 16px;
+}
+
+body.has-strip.strip-left #lasso-chip {
+  left: calc(var(--strip-w) + 16px);
+  width: calc(100% - var(--strip-w) - var(--ball) - 28px);
+}
+
+body.has-strip.strip-right #lasso-chip {
+  right: calc(var(--strip-w) + 16px);
+  width: calc(100% - var(--strip-w) - var(--ball) - 28px);
+}
+
+body.expand-up #lasso-chip {
+  bottom: var(--composer-height);
+}
+
+body.expand-down #lasso-chip {
+  bottom: var(--composer-height);
+}
+
+#lasso-chip-image {
+  flex: none;
+  width: 64px;
+  height: 46px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: color-mix(in srgb, var(--pin) 18%, transparent);
+  cursor: pointer;
+}
+
+#lasso-chip-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+#lasso-chip-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#lasso-chip-meta {
+  font-size: 11px;
+  color: var(--pin);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#lasso-chip-dismiss {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  color: var(--pin);
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+body.has-lasso-chip.has-selection-chip #selection-chip {
+  bottom: calc(var(--composer-height) + var(--lasso-chip) + 6px);
+}
+
+body.has-lasso-chip #panel {
+  padding-bottom: calc(var(--composer-height) + var(--lasso-chip) + 10px);
+}
+
+body.has-lasso-chip.has-selection-chip #panel {
+  padding-bottom: calc(var(--composer-height) + var(--lasso-chip) + var(--selection-chip) + 16px);
+}
+
+body.expanded #ball {
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+body.pinned #ball {
+  box-shadow: 0 0 0 3px var(--pin);
+}
+
+#ball:active {
+  cursor: grabbing;
+}
+
+#dock-tab {
+  position: absolute;
+  top: 8px;
+  display: none;
+  width: 6px;
+  height: 72px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  background: #75757F;
+  box-shadow:
+    0 0 0 6px rgb(117 117 127 / 7%),
+    0 0 0 4px rgb(117 117 127 / 12.5%),
+    0 0 0 2px rgb(117 117 127 / 19.6%);
+  cursor: pointer;
+  animation: dock-tab-breath 1800ms ease-in-out infinite alternate;
+}
+
+@keyframes dock-tab-breath {
+  from { opacity: 0.5; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #dock-tab {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+body.docked-left #dock-tab {
+  left: 0;
+}
+
+body.docked-right #dock-tab {
+  right: 0;
+}
+
+body.docked #dock-tab {
+  display: block;
+}
+
+body.docked #ball,
+body.docked #panel,
+body.docked #stop {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+#ball-gif {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+#stop {
+  /* Opposite 72px cap of the input pill from #ball; 14px is (72-44)/2. */
+  position: absolute;
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--pin);
+  border-radius: 50%;
+  padding: 0;
+  background: var(--white);
+  cursor: pointer;
+}
+
+#stop::after {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  background: var(--black);
+}
+
+body.expand-left #stop {
+  left: calc(var(--chrome) + 14px);
+}
+
+body.expand-right #stop {
+  right: calc(var(--chrome) + 14px);
+}
+
+/* Strip-side anchors: the stop cap rides the panel, not the widened window. */
+body.has-strip.strip-left #stop {
+  left: calc(var(--strip-w) + var(--chrome) + 14px);
+}
+
+body.has-strip.strip-right #stop {
+  right: calc(var(--strip-w) + var(--chrome) + 14px);
+}
+
+body.expand-up #stop {
+  bottom: calc(var(--chrome) + 14px);
+}
+
+body.expand-down #stop {
+  top: calc(var(--chrome) + 14px);
+}
+
+body:not(.expanded) #stop,
+body:not(.running):not(.voice-hold) #stop {
+  display: none;
+}
+
+#tcc-gate {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 36px 20px 20px;
+  color: var(--black);
+  background: var(--white);
+  border-radius: var(--panel-radius);
+}
+
+#tcc-gate[hidden] {
+  display: none;
+}
+
+#tcc-dismiss {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  color: var(--pin);
+  background: var(--input-bg);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#tcc-title {
+  margin: 0 28px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+#tcc-app,
+#tcc-footer {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--pin);
+}
+
+.tcc-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.tcc-row h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tcc-row p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--pin);
+}
+
+.tcc-row button,
+.tcc-actions button {
+  align-self: flex-start;
+  border: 1px solid var(--black);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--white);
+  background: var(--black);
+  cursor: pointer;
+}
+
+#tcc-later {
+  border-color: var(--border);
+  color: var(--black);
+  background: var(--white);
+}
+
+.tcc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Multi-quota popover: opens beside the satellite on hover, never during a lasso
+ * press (the page hides it then). Same surface language as the chips. */
+#quota-popover {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+  min-width: 170px;
+  max-width: 250px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: var(--white);
+  box-shadow: var(--ball-shadow);
+}
+
+#quota-popover[hidden] {
+  display: none;
+}
+
+#quota-popover-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pin);
+}
+
+#quota-popover-rows,
+#quota-card-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quota-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--black);
+}
+
+.quota-row-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--pin);
+}
+
+.quota-row[data-tier="red"] .quota-row-dot {
+  background: #e5484d;
+}
+
+.quota-row[data-tier="yellow"] .quota-row-dot {
+  background: #f5a623;
+}
+
+.quota-row[data-state="error"] .quota-row-dot,
+.quota-row[data-state="missing-key"] .quota-row-dot,
+.quota-row[data-state="missing-mcp"] .quota-row-dot {
+  background: var(--error);
+}
+
+.quota-row-label {
+  flex: none;
+  font-weight: 600;
+}
+
+.quota-row-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--pin);
+}
+
+/* The panel card: one compact block under the header buttons, above the transcript.
+ * The header is a button target for "open the quota panel in the main window". */
+#quota-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+  /* The card is the panel's first in-flow child; reserve the same header row the
+   * transcript reserves so its title/rows clear the floating history/permission/
+   * new-conversation buttons (absolute, top:12px) instead of sitting under them. */
+  padding: 36px 12px 6px;
+  border-bottom: 1px solid var(--input-bg);
+}
+
+/* The header row moves to the bottom edge when the panel grows downward, so the
+ * card at the top no longer needs the clearance. */
+body.expand-down #quota-card {
+  padding-top: 8px;
+}
+
+/* With the card visible it carries the header clearance; the transcript below
+ * must not double it with its own top padding. */
+#quota-card:not([hidden]) + #transcript {
+  padding-top: 0;
+}
+
+#quota-card[hidden] {
+  display: none;
+}
+
+#quota-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+#quota-card-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--pin);
+}
+
+#quota-card-refreshed {
+  font-size: 10.5px;
+  color: var(--pin);
+  opacity: 0.75;
+}
+
+/* Keep the question's confirm row reachable when the floating panel is short. */
+#question {
+  padding-top: 8px;
+  min-height: 0;
+}
+
+#question .question-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#question-options {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+#question .question-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: 8px 0 4px;
+  background: var(--white);
+}
+
+#question .question-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ===== P2.3 / P2.3a additions (staff drawer + voice badge). Appended, not
+ * folded into the blocks above, so user edits to the question card and quota
+ * card styles above stay untouched. ===== */
+
+/* The staff button shares the title bar with history; it sits just beside it. */
+#staff {
+  position: absolute;
+  top: 12px;
+  left: 46px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  color: var(--black);
+  background: var(--input-bg);
+  cursor: pointer;
+}
+
+body.expand-down #staff {
+  top: auto;
+  bottom: 12px;
+}
+
+#staff svg {
+  width: 16px;
+  height: 16px;
+}
+
+body.work-locked #staff {
+  opacity: 0.45;
+}
+
+/* The voice badge: a 26px circle beside the new-conversation button. It is a
+ * plain control inside the panel, never a drag surface. */
+#voice-button {
+  position: absolute;
+  top: 13px;
+  right: 46px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  color: var(--black);
+  background: var(--input-bg);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+body.expand-down #voice-button {
+  top: auto;
+  bottom: 13px;
+}
+
+#voice-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+#voice-button[aria-pressed="true"] {
+  color: var(--white);
+  background: var(--black);
+}
+
+/* The drawer fills the transcript area like the history list does, and never
+ * covers the composer: it lives in the same flex slot. */
+#staff-drawer {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 36px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+body.expand-down #staff-drawer {
+  padding-top: 0;
+  padding-bottom: 36px;
+}
+
+#staff-drawer[hidden] {
+  display: none;
+}
+
+#staff-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#staff-drawer-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--pin);
+}
+
+#staff-drawer-close {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  color: var(--black);
+  background: var(--input-bg);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+}
+
+#staff-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.staff-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  padding: 2px 0;
+  text-align: left;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--pin);
+  letter-spacing: 0.04em;
+  background: transparent;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.staff-group-title:hover {
+  color: var(--black);
+}
+
+.staff-group-caret {
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 4px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transform: rotate(90deg);
+  transition: transform 120ms ease;
+}
+
+.staff-group-title.folded .staff-group-caret {
+  transform: rotate(0deg);
+}
+
+.staff-group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.staff-group-count {
+  flex: none;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--pin);
+  opacity: 0.8;
+}
+
+.staff-group-add {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--pin);
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+.staff-group-add:hover,
+.staff-group-add:focus-visible {
+  opacity: 1;
+  color: var(--black);
+  background: var(--row-hover, rgba(0, 0, 0, 0.06));
+  outline: none;
+}
+
+#session-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-bottom: 6px;
+  background: var(--input-bg);
+}
+
+#session-search-input {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 6px 9px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--black);
+  background: var(--white);
+  outline: none;
+}
+
+#session-search-input:focus {
+  border-color: var(--black);
+}
+
+#session-list-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.staff-row-time {
+  flex: none;
+  font-size: 10px;
+  color: var(--pin);
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.staff-group {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* The fold is expressed as a [hidden] attribute on the list; the author display
+ * rule above would otherwise win over the UA [hidden] rule and keep it visible. */
+#session-list-body .staff-group[hidden] {
+  display: none;
+}
+
+.staff-children {
+  margin: 6px 0 0 12px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.staff-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 3px;
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 10px;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--black);
+  background: var(--white);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+/* P3 F9: a session created moments ago that the host snapshot has not listed
+ * yet — a dimmed row so 「新建」 visibly adds a row instead of looking frozen. */
+.staff-row.pending {
+  border-style: dashed;
+  color: var(--pin);
+  cursor: progress;
+  animation: staff-pending 1.2s ease-in-out infinite alternate;
+}
+
+.staff-row.pending:hover {
+  background: var(--white);
+}
+
+/* Round-2c: the watch window (11s) expired before the host listed the row. Keep
+ * it visible, but stop pretending it is still being created: no pulse, dashed —
+ * hover title carries 「未确认的新会话（稍后自动刷新）」. */
+.staff-row.pending.unconfirmed {
+  animation: none;
+  opacity: 0.85;
+  cursor: default;
+}
+
+@keyframes staff-pending {
+  from { opacity: 0.55; }
+  to { opacity: 0.85; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .staff-row.pending {
+    animation: none;
+  }
+}
+
+.staff-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}.staff-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--pin);
+}
+
+.staff-row-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border);
+}
+
+.staff-row[data-status="idle"] .staff-row-dot {
+  background: var(--pin);
+  opacity: 0.55;
+}
+
+.staff-row[data-status="running"] .staff-row-dot {
+  background: var(--black);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--black) 12%, transparent);
+  animation: staff-dot-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes staff-dot-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.staff-row-kids {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--pin);
+  font-size: 9px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.staff-row.static {
+  cursor: default;
+}
+
+.staff-row.current {
+  border-color: var(--black);
+  background: var(--input-bg);
+}
+
+.staff-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  /* The 157px pane fits ~7 CJK glyphs per line; a 2-line clamp keeps the
+   * conversation distinguishable instead of chopping it to 「未命名…」. */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.staff-row-status {
+  flex: none;
+  font-size: 10px;
+  color: var(--pin);
+}
+
+/* The 436 window leaves the pane ~157px wide: the status word ("active"/"paused") costs
+ * a third of the row and forces the title into three lines. Drop the word there and keep
+ * the title a single ellipsized line; the title tooltip still carries the path. */
+@media (max-width: 520px) {
+  #sidebar .staff-row-status {
+    display: none;
+  }
+}
+
+.staff-row[data-status="running"] .staff-row-status {
+  color: var(--black);
+}
+
+.staff-empty,
+.staff-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pin);
+}
+
+/* Custom resize grips: Electron's frameless transparent window has no native
+ * resize border on Windows, so the panel carries its own hit targets. */
+#resize-grips {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: none;
+  pointer-events: none;
+}
+
+body.expanded #resize-grips {
+  display: block;
+}
+
+#resize-grips span {
+  position: absolute;
+  display: block;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+#resize-grips [data-dir="n"],
+#resize-grips [data-dir="s"] {
+  left: 10px;
+  right: 10px;
+  height: 7px;
+  cursor: ns-resize;
+}
+
+#resize-grips [data-dir="n"] { top: 0; }
+#resize-grips [data-dir="s"] { bottom: 0; }
+
+#resize-grips [data-dir="e"],
+#resize-grips [data-dir="w"] {
+  top: 10px;
+  bottom: 10px;
+  width: 7px;
+  cursor: ew-resize;
+}
+
+#resize-grips [data-dir="e"] { right: 0; }
+#resize-grips [data-dir="w"] { left: 0; }
+
+#resize-grips [data-dir="ne"],
+#resize-grips [data-dir="nw"],
+#resize-grips [data-dir="se"],
+#resize-grips [data-dir="sw"] {
+  width: 14px;
+  height: 14px;
+}
+
+#resize-grips [data-dir="ne"] { top: 0; right: 0; cursor: nesw-resize; }
+#resize-grips [data-dir="nw"] { top: 0; left: 0; cursor: nwse-resize; }
+#resize-grips [data-dir="se"] { bottom: 0; right: 0; cursor: nwse-resize; }
+#resize-grips [data-dir="sw"] { bottom: 0; left: 0; cursor: nesw-resize; }
+
+/* Model channels: a compact, collapsible entry above the composer. */
+#model-channels {
+  position: relative;
+  z-index: 4;
+  flex: 0 0 auto;
+  margin: 30px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--input-bg);
+  overflow: hidden;
+}
+
+#model-channels-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--black);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+#model-channels-toggle:hover {
+  background: var(--white);
+}
+
+#model-channels-label {
+  flex: 0 0 auto;
+  opacity: 0.72;
+}
+
+#model-channels-current {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  opacity: 0.9;
+}
+
+#model-channels-toggle svg {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  transition: transform 160ms ease;
+}
+
+#model-channels-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+#model-channels-body {
+  max-height: 168px;
+  overflow-y: auto;
+  padding: 0 9px 7px;
+  border-top: 1px solid var(--border);
+}
+
+#model-channels-body[hidden],
+#model-channels-empty[hidden] {
+  display: none;
+}
+
+#model-channels-empty {
+  margin: 7px 0 0;
+  font-size: 12px;
+  opacity: 0.65;
+}
+
+.model-channel-group {
+  margin-top: 7px;
+}
+
+.model-channel-group > h4 {
+  margin: 0 0 3px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  opacity: 0.55;
+}
+
+.model-channel-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--black);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-channel-row:hover {
+  background: var(--white);
+}
+
+.model-channel-row[aria-current="true"] {
+  background: var(--white);
+  font-weight: 600;
+}
+
+.model-channel-row .model-channel-check {
+  flex: 0 0 auto;
+  width: 12px;
+  opacity: 0;
+}
+
+.model-channel-row[aria-current="true"] .model-channel-check {
+  opacity: 1;
+}
+
+.model-channel-row .model-channel-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-channel-row .model-channel-provider {
+  flex: 0 1 auto;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  opacity: 0.55;
+}
+
+.model-channel-role {
+  margin: 9px 0 0;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  opacity: 0.6;
+}
+
+/* ---- Control bar ---------------------------------------------------------------
+ * Two rows in normal flow above the transcript: row 1 is the navigation cluster
+ * (history / staff / pin / permission) plus the right-hand utility pair (font size,
+ * new conversation); row 2 is the current model. Because the bar is a flow child,
+ * the transcript and the side pane both begin below it: no cached top padding, and
+ * nothing can ever scroll underneath the controls. */
+#topbar {
+  position: relative;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: 28px 28px 28px auto auto auto auto auto;
+  grid-auto-rows: 28px;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  margin: 0 0 10px;
+}
+
+/* The first scrolled line fades into the bar instead of touching it. */
+#topbar::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 10px;
+  pointer-events: none;
+  background: linear-gradient(var(--white), transparent);
+}
+
+#topbar > * {
+  position: relative;
+  top: auto;
+  bottom: auto;
+  left: auto;
+  right: auto;
+  transform: none;
+  margin: 0;
+}
+
+#topbar > #history { grid-area: 1 / 1; }
+#topbar > #staff { grid-area: 1 / 2; }
+#topbar > #pin { grid-area: 1 / 3; }
+
+/* Mode + actions keep the right end of row 1; the model pill owns row 2 (R1: it may
+ * move up to row 1 col 5 via body.model-inline when the measured width fits). */
+#topbar > #permission {
+  grid-area: 1 / 4;
+  justify-self: start;
+  min-width: 0;
+  /* R1: the permission drop-down must clear the model pill's drop-down (z 20/21). */
+  z-index: 23;
+}
+
+#topbar > #font-size { grid-area: 1 / 6; }
+#topbar > #new-conversation { grid-area: 1 / 7; }
+
+/* P5: context-window usage of the shown session. Sits in the free first-row column;
+ * it yields the column to the model pill in body.model-inline mode. */
+#topbar > #ctx-usage {
+  grid-area: 1 / 5;
+  justify-self: start;
+  align-self: center;
+  padding: 0 7px;
+  height: 20px;
+  line-height: 20px;
+  border-radius: 10px;
+  background: rgba(127, 127, 127, 0.12);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+body.model-inline #topbar > #ctx-usage { display: none; }
+#topbar > #window-controls { grid-area: 1 / 8; }
+
+/* Ball in a top corner: both rows step aside on the ball's side and keep their height,
+ * so the bar stays one predictable block instead of reflowing. `expand-left` parks the
+ * ball on the right edge, so it is the right margin that has to move. */
+body.expand-down.expand-left #topbar {
+  margin-right: calc(var(--ball) + 12px);
+}
+
+body.expand-down.expand-right #topbar {
+  margin-left: calc(var(--ball) + 12px);
+}
+
+#topbar > #history,
+#topbar > #staff,
+#topbar > #voice-button,
+#topbar > #permission,
+#topbar > #new-conversation,
+#topbar > #model-channels {
+  position: relative;
+  top: auto;
+  bottom: auto;
+  left: auto;
+  right: auto;
+  transform: none;
+  margin: 0;
+}
+
+#topbar > #history,
+#topbar > #staff,
+#topbar > #voice-button,
+#topbar > #new-conversation {
+  flex: 0 0 auto;
+}
+
+#topbar > #permission {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+#topbar > #model-channels {
+  grid-area: 2 / 1 / 3 / 9;
+  justify-self: start;
+  /* A chip, not a paste bar: hug the current model name (capped at 220px) instead of
+   * stretching across the whole column. */
+  width: fit-content;
+  max-width: min(220px, 100%);
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+#topbar > #new-conversation {
+  order: 5;
+}
+
+#topbar #model-channels-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  max-width: 220px;
+  justify-self: start;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 10px;
+  background: var(--input-bg);
+  color: var(--black);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+#topbar #model-channels-toggle:hover {
+  background: var(--white);
+}
+
+/* The model chip is a status chip, not a form field: it hugs its value (model + effort)
+ * so a narrow window never squeezes the name into an ellipsis. The caption is dropped —
+ * the drop-down already titles itself 对话模型. */
+#topbar #model-channels-label {
+  display: none;
+}
+
+#topbar #model-channels-current {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 11px;
+}
+
+#topbar #model-channels-body {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: auto;
+  transform: none;
+  /* Left-aligned with the pill it belongs to: the menu never straddles the panel edge,
+   * and it is tall enough for the whole channel list before it scrolls. */
+  width: min(300px, calc(100vw - 48px));
+  z-index: 20;
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--white);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 18%);
+}
+
+#topbar #permission-menu {
+  z-index: 21;
+}
+
+#topbar #model-channels-body[hidden] {
+  display: none;
+}
+
+#topbar #new-conversation {
+  flex: 0 0 auto;
+}
+
+#quota-card {
+  margin-top: 44px;
+}
+
+.model-channel-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 3px;
+  border-radius: 6px;
+}
+
+.model-channel-row:hover,
+.model-channel-row[aria-current="true"] {
+  background: var(--white);
+}
+
+.model-channel-row[aria-current="true"] {
+  font-weight: 600;
+}
+
+.model-channel-pick {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border: 0;
+  border-radius: 5px;
+  padding: 3px 2px;
+  background: transparent;
+  color: var(--black);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-channel-effort {
+  flex: 0 0 auto;
+  max-width: 88px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 2px;
+  background: var(--input-bg);
+  color: var(--black);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+/* ---- 2026-12-08: remove quota card, topbar font controls, mic in composer, left drawers ---- */
+#quota-card {
+  display: none !important;
+}
+
+/* Font size is a utility, not a primary action: two quiet glyph buttons instead of a
+ * 66px pill that pushed the model pill down to 113px. R3: the glyphs grow to the same
+ * 28×28 hit target as every other topbar button so they are tappable and match visually. */
+#topbar #font-size {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  background: transparent;
+}
+
+#font-size button {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  color: var(--pin);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#font-size button:hover {
+  color: var(--black);
+  background: var(--input-bg);
+}
+
+#topbar > #new-conversation {
+  order: 6;
+}
+
+/* P3 R7 / M1: the mic is a full ball tile mirroring the corner ball, so it keeps
+ * one circular footprint and — since round 2 — is sized by JS to exactly the
+ * prompt's measured height (`--voice-size`), instead of a fixed 72px square. */
+#composer #voice-button {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: auto;
+  bottom: auto;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: var(--voice-size, var(--ball));
+  height: var(--voice-size, var(--ball));
+  transform: none;
+  border: 0;
+  border-radius: calc(var(--voice-size, var(--ball)) / 2);
+  padding: 0;
+  color: var(--black);
+  background: var(--input-bg);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+#composer #voice-button svg {
+  width: 24px;
+  height: 24px;
+}
+
+#composer #voice-button[aria-pressed="true"] {
+  color: var(--white);
+  background: var(--black);
+}
+
+#prompt {
+  padding-left: calc(var(--voice-size, var(--ball)) + 12px);
+}
+
+body.expand-right #prompt {
+  padding-left: calc(var(--voice-size, var(--ball)) + 12px);
+}
+
+/* Sessions / projects panes live inside #sidebar (see the static reset below); the
+ * old absolutely-placed drawer block is gone so there is one source of geometry. */
+
+#topbar > #pin {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  transform: none;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0;
+  color: var(--black);
+  background: var(--input-bg);
+  cursor: pointer;
+}
+
+#topbar > #pin svg {
+  width: 15px;
+  height: 15px;
+}
+
+#topbar > #pin[aria-pressed="true"] {
+  color: var(--white);
+  background: var(--black);
+  border-color: var(--black);
+}
+
+body.expand-down #topbar > #pin {
+  top: auto;
+  bottom: auto;
+}
+
+/* ---- 2026-12-08: one left sidebar with sessions/projects tabs (DSH right-panel shape) ---- */
+#topbar > #history,
+#topbar > #staff {
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+}
+
+#topbar > #history[aria-pressed="true"],
+#topbar > #staff[aria-pressed="true"] {
+  color: var(--white);
+  background: var(--black);
+  border-color: var(--black);
+}
+
+#sidebar {
+  position: absolute;
+  z-index: 5;
+  /* Same top edge as the transcript (below the control bar) and the same bottom edge as
+   * the reserved composer band: one content layer split in two, nothing overlaps. */
+  top: calc(var(--pad) + var(--hdr-h) + 10px);
+  bottom: calc(var(--composer-height) + 10px);
+  right: var(--pad);
+  display: flex;
+  flex-direction: column;
+  width: var(--sidebar-w);
+  /* border-box: the shared width with the transcript margin must include the frame. */
+  box-sizing: border-box;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--white);
+  /* Same layer as the conversation: a divider, not a floating card. */
+  box-shadow: none;
+}
+
+/* Two columns in one layer at every width: the transcript gives up exactly the pane's width
+ * plus a 12px gutter (box shrink, not padding), so its own scrollbar stays inside the column
+ * and nothing paints under the pane. The pane is never a floating sheet. */
+body.has-sidebar #transcript {
+  margin-right: calc(var(--sidebar-w) + 12px);
+}
+
+/* The bottom chips belong to the conversation column: with the side pane open they stop
+ * at its gutter instead of running underneath it. */
+body.has-sidebar #selection-chip,
+body.has-sidebar #lasso-chip {
+  left: var(--pad);
+  right: calc(var(--sidebar-w) + 12px + var(--pad));
+  width: auto;
+}
+
+/* The one-line status strip belongs to the conversation column too: with the pane open a
+ * long "正在工作" line stops at the gutter instead of sliding under the pane. The agent
+ * activity strip and the question card are the same band, so they get the same margin. */
+body.has-sidebar #status,
+body.has-sidebar #agent-strip,
+body.has-sidebar #question {
+  margin-right: calc(var(--sidebar-w) + 12px);
+}
+
+/* R2: when the ball sits on the right edge the pane mirrors to the panel's left edge
+ * (the panel's left edge is already inset past the strip by body.has-strip rules, so
+ * the pane never runs under the agent chips). The conversation column then keeps the
+ * ball side: every margin above flips left↔right. */
+body.sidebar-left #sidebar {
+  right: auto;
+  left: var(--pad);
+}
+
+body.has-sidebar.sidebar-left #transcript {
+  margin-right: 0;
+  margin-left: calc(var(--sidebar-w) + 12px);
+}
+
+body.has-sidebar.sidebar-left #selection-chip,
+body.has-sidebar.sidebar-left #lasso-chip {
+  left: calc(var(--sidebar-w) + 12px + var(--pad));
+  right: var(--pad);
+}
+
+body.has-sidebar.sidebar-left #status,
+body.has-sidebar.sidebar-left #agent-strip,
+body.has-sidebar.sidebar-left #question {
+  margin-right: 0;
+  margin-left: calc(var(--sidebar-w) + 12px);
+}
+
+/* The jump pill and its status gutter belong to the conversation column, which is the
+ * ball side here: both keep their no-pane values. */
+body.has-sidebar.has-jump-pill.sidebar-left #transcript-jump {
+  right: 12px !important;
+}
+
+/* With the pane open the conversation column drops to ~209px, and the one-line tool
+ * summary (chat.css `.process-label`, `white-space:nowrap` + ellipsis) keeps a ~340px
+ * text box that pokes past the column edge. Let it wrap to two lines instead. */
+body.has-sidebar #transcript .process-label {
+  display: -webkit-box;
+  overflow: hidden;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Chat tables keep their natural width and scroll sideways inside
+ * `.md-table-scroll` (chat.css already gives it overflow-x:auto) instead of being squeezed
+ * into the ~209px conversation column. Forcing width:100% plus per-cell wrapping turned
+ * real tables into vertical strings of single characters, so: no width:100%, cells cap at
+ * 220px and wrap normally, and the wrapper does the scrolling. */
+#transcript .md-table-scroll table {
+  width: max-content;
+  max-width: none;
+}
+
+#transcript .md-table-scroll th,
+#transcript .md-table-scroll td {
+  min-width: 0;
+  padding: 8px 10px;
+  max-width: 220px;
+  overflow-wrap: normal;
+}
+
+#transcript .md-table-scroll code,
+#transcript .md-table-scroll code span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The mode pill's label ellipsizes rather than spilling into the next cell; R1 moved the
+ * narrow-window fallback (A−/A+ dropping to row 2) into the measured body.model-inline
+ * toggle, so the fixed 420px media query is gone. */
+#permission-button {
+  min-width: 0;
+  overflow: hidden;
+}
+
+#permission-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- P3 R1/R3/R4a: 8-column top bar, inline model pill, window controls ---- */
+
+/* The model pill moves up to row 1 (col 5, between permission and A−) only when the bar's
+ * measured width still fits; syncModelInline() in shell.js toggles this class with a
+ * ResizeObserver on #topbar. One row of controls then means one row of header height. */
+body.model-inline {
+  --hdr-h: 28px;
+}
+
+body.model-inline #topbar > #model-channels {
+  grid-area: 1 / 5 / 2 / 6;
+}
+
+#topbar #window-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+#window-controls button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0;
+  color: var(--black);
+  background: var(--input-bg);
+  cursor: pointer;
+}
+
+#window-controls button:hover {
+  color: var(--white);
+  background: var(--black);
+  border-color: var(--black);
+}
+
+#window-controls button svg {
+  width: 15px;
+  height: 15px;
+}
+
+#window-controls button svg .win-restore {
+  display: none;
+}
+
+body.maximized #window-controls button svg .win-max {
+  display: none;
+}
+
+body.maximized #window-controls button svg .win-restore {
+  display: block;
+}
+
+/* Maximized: the panel fills the screen and manual resize handles go away. */
+body.maximized #resize-grips {
+  display: none;
+}
+
+body.maximized #panel {
+  inset: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+#sidebar[hidden] {
+  display: none;
+}
+
+#sidebar-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+#sidebar-tabs button {
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 12px;
+  color: var(--black);
+  background: var(--input-bg);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#sidebar-tabs button[aria-selected="true"] {
+  color: var(--white);
+  background: var(--black);
+  border-color: var(--black);
+}
+
+#sidebar-close {
+  flex: 0 0 auto;
+  margin-left: auto;
+  width: 26px;
+  padding: 0 !important;
+  font-size: 15px !important;
+}
+
+#sidebar #history-list,
+#sidebar #staff-drawer {
+  position: static;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  flex: 1 1 auto;
+  width: auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+body.expand-down #sidebar #history-list,
+body.expand-down #sidebar #staff-drawer {
+  top: auto;
+  bottom: auto;
+}
+
+#sidebar #history-list[hidden],
+#sidebar #staff-drawer[hidden] {
+  display: none;
+}
+
+/* ---- P6: DSH-style context ring, composer stop button, glued topbar controls ---- */
+
+/* The usage meter leaves the topbar — the model drop-down covered it there — and sits
+ * above the composer's right edge as a ring + percentage, the way the DSH session
+ * header renders its context window. */
+#ctx-usage {
+  position: absolute;
+  z-index: 3;
+  right: 16px;
+  bottom: calc(var(--composer-height) + 2px);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 14px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+#ctx-usage[hidden] {
+  display: none;
+}
+
+#ctx-usage .ctx-ring {
+  width: 13px;
+  height: 13px;
+  transform: rotate(-90deg);
+}
+
+#ctx-usage .ctx-ring-track {
+  fill: none;
+  stroke: rgba(127, 127, 127, 0.25);
+  stroke-width: 2.5;
+}
+
+#ctx-usage .ctx-ring-value {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 50.27;
+  stroke-dashoffset: 50.27;
+  transition: stroke-dashoffset 180ms ease;
+}
+
+body.has-sidebar #ctx-usage {
+  right: calc(var(--sidebar-w) + 12px + var(--pad));
+}
+
+/* An attachment chip owns that band; the meter steps out of its way. */
+#selection-chip:not([hidden]) ~ #ctx-usage {
+  display: none;
+}
+
+/* The stop control is a composer tile now, mirroring the mic exactly: same size,
+ * same radius, same quiet background, a filled square instead of a white circle. */
+#composer #stop {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  right: 0;
+  left: auto;
+  bottom: auto;
+  width: var(--voice-size, var(--ball));
+  height: var(--voice-size, var(--ball));
+  border: 0;
+  border-radius: calc(var(--voice-size, var(--ball)) / 2);
+  padding: 0;
+  background: var(--input-bg);
+}
+
+#composer #stop::after {
+  inset: 32%;
+  border-radius: 4px;
+  background: var(--black);
+}
+
+body.running #prompt,
+body.voice-hold #prompt {
+  padding-right: calc(var(--voice-size, var(--ball)) + 12px);
+}
+
+/* A−/A+ share one rounded frame instead of floating as two loose glyphs. */
+#topbar > #font-size {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--input-bg);
+  overflow: hidden;
+}
+
+#topbar > #font-size button {
+  border-radius: 0;
+}
+
+/* One frame language for every topbar control. */
+#topbar > #history,
+#topbar > #staff,
+#topbar > #pin,
+#topbar > #new-conversation,
+#topbar > #window-controls button {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--input-bg);
+}
+
+/* The permission chip and the model pill stay glued: the pill starts on the
+ * permission chip's column, one row below it (or inline to its right when wide). */
+#topbar > #model-channels {
+  grid-area: 2 / 4 / 3 / 9;
+}
+
+body.model-inline #topbar > #model-channels {
+  grid-area: 1 / 5 / 2 / 6;
+}
+
+/* P6: top bar drags the window — never select text while moving it. */
+#topbar { -webkit-user-select: none; user-select: none; }
+
+
+/* P6.3 layout fixes: the meter always lives in row 1 (the composer band was
+ * wrong), the font pill hugs its glyphs, and a running turn keeps mic/stop visible. */
+#topbar > #ctx-usage {
+  position: relative;
+  inset: auto;
+  justify-self: start;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: auto;
+  padding: 0;
+  line-height: 1;
+  background: none;
+  border-radius: 0;
+}
+
+#topbar > #ctx-usage[hidden] {
+  display: none;
+}
+
+body.model-inline #topbar > #ctx-usage {
+  display: inline-flex;
+  grid-area: 1 / 8;
+}
+
+body.model-inline #topbar {
+  grid-template-columns: 28px 28px 28px auto auto auto auto auto 28px;
+}
+
+body.model-inline #topbar > #window-controls {
+  grid-area: 1 / 9;
+}
+
+#topbar > #font-size {
+  box-sizing: border-box;
+  width: max-content;
+  justify-self: center;
+  height: 24px;
+  padding: 0 3px;
+}
+
+#topbar > #font-size button {
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  line-height: 20px;
+  font-size: 12px;
+}
+
+body.running #composer {
+  visibility: visible;
+}
+
+/* P6.3b: a running turn must not freeze the composer — the user keeps typing
+ * their next message while the agent thinks; only the send action is theirs. */
+body.running #prompt {
+  visibility: visible;
+  pointer-events: auto;
+  opacity: 1;
+  cursor: text;
+}
+
+
+/* P6.5 responsive topbar: the model pill hugs its label, and below 360px the
+ * bar stacks into three rows. Row 1 keeps the four 28px buttons (history, staff,
+ * pin + window); row 2 the model pill and new-conversation; row 3 the permission
+ * chip, the context meter and the font pill. Row 3 uses minmax(0,1fr) on the
+ * permission chip, so an over-long label ellipsizes instead of painting over the
+ * meter or the font pill. */
+#topbar > #model-channels {
+  justify-self: start;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+}
+
+#topbar > #model-channels > #model-channels-toggle {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+body.topbar-narrow #topbar {
+  grid-template-columns: 28px 28px 28px minmax(0, 1fr) auto auto;
+  grid-auto-rows: 28px;
+}
+
+body.topbar-narrow #topbar > #history { grid-area: 1 / 1; }
+body.topbar-narrow #topbar > #staff { grid-area: 1 / 2; }
+body.topbar-narrow #topbar > #pin { grid-area: 1 / 3; }
+body.topbar-narrow #topbar > #window-controls { grid-area: 1 / 6; }
+
+body.topbar-narrow #topbar > #model-channels { grid-area: 2 / 1 / 3 / 6; margin: 0; }
+body.topbar-narrow #topbar > #new-conversation { grid-area: 2 / 6; }
+
+body.topbar-narrow #topbar > #permission {
+  grid-area: 3 / 1 / 4 / 5;
+  justify-self: stretch;
+  min-width: 0;
+}
+body.topbar-narrow #topbar > #permission > #permission-button { max-width: 100%; }
+body.topbar-narrow #topbar > #ctx-usage { display: inline-flex; grid-area: 3 / 5 / 4 / 6; justify-self: end; }
+body.topbar-narrow #topbar > #font-size { grid-area: 3 / 6 / 4 / 7; justify-self: end; }
+body.topbar-narrow.model-inline #topbar > #ctx-usage { display: inline-flex; grid-area: 3 / 5 / 4 / 6; }
+body.topbar-narrow.model-inline #topbar > #window-controls { grid-area: 1 / 6; }
+/* P6.5b: let the permission chip ellipsize instead of forcing the grid wide. */
+
+#permission-button { min-width: 0; overflow: hidden; }
+#permission-label { min-width: 0; }
+
+/* P7.11: 思考过程默认收起，只留标题行与一行摘要，和主会话一致；
+ * 展开态（data-expanded）仍由 chat.css 的完整样式接管。 */
+#transcript .block[data-kind="reasoning"][data-variant="think"]:not([data-expanded]) .think-body {
+  display: none;
+}
