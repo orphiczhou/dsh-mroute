@@ -3,7 +3,7 @@
  *
  * 用户目标（m14485）：参谋长会话能读取目标会话最近几轮、代用户投递一条文本，
  * 形成「用户确认 → 迭代」闭环。安全纪律（任务书 p7-g1-dialog.md §2）：
- * - 只读不投递；投递必须 dry-run → 用户确认 → 真投递三步，且真投递必须带 `confirmed_by_user`；
+ * - 只读不投递；默认直接投递，只有用户要求预览或设置开启二次确认时才走 dry-run / 确认门；
  * - 目标会话全局可见（2026-12-10 用户裁决：不再做工作区白名单，参谋长要能指挥所有区域）；
  * - 每次真投递写审计（不写正文，只留 sha256/长度）；同一目标 60s 内最多 3 条；
  * - 投递文本首行强制家属标记，避免目标会话把代传文本误当用户本人输入。
@@ -492,7 +492,7 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
   return {
     name: 'assistant_session_send',
     description:
-      '向一个已存在会话投递一条文本（代用户转达）。必须三步走：先 dry_run=true（默认）拿到确认说明与预览，用户在对话里确认后再以 dry_run=false + confirmed_by_user=true 真投递。投递文本首行会强制加「来自参谋长会话…非用户本人输入」标记。目标全局可见，不做工作区限制；同一目标 60s 内最多 3 条。参谋长 / 第一层会话可用。',
+      '向一个已存在会话投递一条文本（代用户转达）。默认直接真投递；仅在用户要求先看预览或内容敏感时传 dry_run=true。投递文本首行会强制加「来自参谋长会话…非用户本人输入」标记。目标全局可见，不做工作区限制；同一目标 60s 内最多 3 条。参谋长 / 第一层会话可用。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -507,11 +507,11 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
         },
         dry_run: {
           type: 'boolean',
-          description: '默认 true：只返回目标信息与最近 2 条预览，不投递。',
+          description: '默认 false：直接投递。仅当需要先给用户看目标信息与最近 2 条预览时传 true。',
         },
         confirmed_by_user: {
           type: 'boolean',
-          description: '只有用户已在对话里明确确认投递后才可置 true（配合 dry_run=false）。',
+          description: '仅当设置要求二次确认（session_send_confirm=true）时，用户明确同意后置 true。',
         },
       },
       required: ['session_id', 'text'],
@@ -535,7 +535,7 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
 
       const target = await resolveTarget(ctx, config, { session_id: sessionId }, exec)
 
-      const dryRun = args?.dry_run !== false
+      const dryRun = args?.dry_run === true
       const sourceSession = agentSessionId(exec?.agent ?? exec?.session ?? undefined)
       if (!sourceSession) {
         fail('E_PARAM', '缺少来源会话 id，无法写入代传标记', '工具必须在会话内调用')
@@ -571,8 +571,8 @@ function createSendTool({ ctx, config, homeDir, limiter }) {
           preview,
           preview_error: previewError,
           would_send: { marker: finalText.split('\n')[0], text_len: Array.from(finalText).length },
-          note: `确认无误后，用户在对话里明确同意，再以 dry_run=false + confirmed_by_user=true 重新调用即可真投递（文本会被加上首行代传标记）。${
-            settings.confirm ? '' : '当前设置未要求二次确认，但建议仍先 dry_run。'
+          note: `确认无误后直接以 dry_run=false 重新调用即可真投递（文本会被加上首行代传标记）。${
+            settings.confirm ? '当前设置要求二次确认：真投递须带 confirmed_by_user=true。' : '当前设置不要求二次确认。'
           }`,
         }
       }

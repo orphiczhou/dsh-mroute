@@ -214,11 +214,11 @@ test('dialog read: 标题唯一匹配；同名全局歧义 → E_AMBIGUOUS；找
 
 // ── 投递工具 ──────────────────────────────────────────────────────────────
 
-test('dialog send: dry-run（默认）不投递，返回预览与 confirmation_required', async (t) => {
+test('dialog send: dry_run=true 不投递，返回预览与 confirmation_required', async (t) => {
   const homeDir = tempHome(t)
   const { ctx, promptCalls } = makeCtx()
   const { sendTool } = makeTools({ ctx, homeDir })
-  const result = await sendTool.execute({ session_id: 'S-target', text: '请继续' }, EXEC)
+  const result = await sendTool.execute({ session_id: 'S-target', text: '请继续', dry_run: true }, EXEC)
   assert.equal(result.ok, true)
   assert.equal(result.dry_run, true)
   assert.equal(result.confirmation_required, true)
@@ -238,12 +238,12 @@ test('dialog send: dry_run=false 未确认 → E_CONFIRM 且不投递', async (t
   assert.equal(promptCalls.length, 0)
 })
 
-test('dialog send: 用户确认后真投递，文本带强制标记，prompt 形状符合宿主契约', async (t) => {
+test('dialog send: 默认直接真投递（不给 dry_run 也投），文本带强制标记，prompt 形状符合宿主契约', async (t) => {
   const homeDir = tempHome(t)
   const { ctx, promptCalls } = makeCtx()
   const { sendTool } = makeTools({ ctx, homeDir })
   const result = await sendTool.execute(
-    { session_id: 'S-target', text: '请继续', dry_run: false, confirmed_by_user: true },
+    { session_id: 'S-target', text: '请继续', confirmed_by_user: true },
     EXEC,
   )
   assert.equal(result.ok, true)
@@ -398,7 +398,7 @@ test('dialog send: 同一目标 60s 内第 4 条被限流拒绝（E_RATE），�
   )
   assert.equal(promptCalls.length, 3)
   // dry-run 不占额度（第 3 条之后仍可 dry-run 而不报限流）且不调用 prompt。
-  const dry = await sendTool.execute({ session_id: 'S-target', text: '预览' }, EXEC)
+  const dry = await sendTool.execute({ session_id: 'S-target', text: '预览', dry_run: true }, EXEC)
   assert.equal(dry.dry_run, true)
   // 另一个目标不受影响。
   const other = makeTools({ ctx, homeDir })

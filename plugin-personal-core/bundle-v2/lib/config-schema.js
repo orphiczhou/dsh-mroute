@@ -84,8 +84,8 @@ export const Config = z.object({
   skills_enabled: z.boolean().default(true).volatile(),
   /** P7-G1 跨会话投递总开关（设置页「跨会话」）。关闭后 assistant_session_send 直接拒绝。 */
   session_send_enabled: z.boolean().default(true).volatile(),
-  /** P7-G1 是否要求二次确认（true = 真投递必须带 confirmed_by_user；false = 允许模型直接投递，仍建议先 dry-run）。 */
-  session_send_confirm: z.boolean().default(true).volatile(),
+  /** P7-G1 是否要求二次确认（true = 真投递必须带 confirmed_by_user；false = 模型可直接投递，默认关）。 */
+  session_send_confirm: z.boolean().default(false).volatile(),
   /**
    * @deprecated P7.1 白名单已取消（2026-12-10 用户裁决：桥接全局可见）。
    * 字段保留只为兼容已有配置文件的解析；当前代码不读取、不限制。
