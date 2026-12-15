@@ -15,6 +15,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { Config } from './lib/config-schema.js'
 import { readConfigValue } from './lib/config-value.js'
 import { dshHome, ensureDirs } from './lib/paths.js'
@@ -65,6 +66,15 @@ const SECTION_ORDERS = { identity: 8900, focus: 8950, operating: 8960, memory: 8
 export async function apply(ctx, config) {
   const logger = ctx.logger ?? { info() {}, warn() {}, error() {} }
   const homeDir = dshHome()
+  // 0.3.0-rc.2：ctx.tools.register(tool, { when }) 已移除；条件工具改挂 AgentToolRegistry，
+  // 通过 include 进 ctx.tools，再用 set(agent, names) 按会话控制可见性（agent/created + 设置更新时同步）。
+  const toolRegistry = new AgentToolRegistry()
+  const toolGates = new Map()
+  const registerTool = (tool, gate, label) => {
+    const dispose = toolRegistry.register(tool)
+    if (typeof gate === 'function') toolGates.set(tool.name, gate)
+    ctx.effect(() => dispose, label)
+  }
 
   // 持久层：目录 + 默认人设 + store。
   try {
@@ -263,7 +273,7 @@ export async function apply(ctx, config) {
     ['assistant_recall', createRecallTool],
     ['assistant_brief', createBriefTool],
   ]
-  if (typeof ctx.tools?.register === 'function') {
+  if (typeof ctx.tools?.include === 'function') {
     for (const [toolName, factory] of toolFactories) {
       try {
         const tool = factory(deps)
@@ -278,27 +288,23 @@ export async function apply(ctx, config) {
             return tool.execute(args, exec)
           },
         }
-        const dispose = ctx.tools.register(definition, {
-          when: chiefWhen(toolName),
-        })
-        ctx.effect(() => dispose, `personal-core: ${toolName} tool`)
+        registerTool(definition, chiefWhen(toolName), `personal-core: ${toolName} tool`)
       } catch (error) {
         logger.error?.(`[personal-core] ${toolName} 注册失败: ${errorMessage(error)}`)
       }
     }
   } else {
-    logger.warn?.('[personal-core] ctx.tools.register 不可用，assistant_* 工具未注册')
+    logger.warn?.('[personal-core] ctx.tools.include 不可用，assistant_* 工具未注册')
   }
 
   // ── P4-D 专属技能工具（assistant_skill / assistant_skill_index）────────
-  if (typeof ctx.tools?.register === 'function' && readConfigValue(config?.skills_enabled) !== false) {
+  if (typeof ctx.tools?.include === 'function' && readConfigValue(config?.skills_enabled) !== false) {
     try {
       const skillTools = createSkillTools({ ctx, config, homeDir })
       for (const tool of Array.isArray(skillTools) ? skillTools : []) {
         if (!tool?.name) continue
         try {
-          const dispose = ctx.tools.register(tool, { when: chiefWhen(tool.name) })
-          ctx.effect(() => dispose, `personal-core: ${tool.name} tool`)
+          registerTool(tool, chiefWhen(tool.name), `personal-core: ${tool.name} tool`)
         } catch (error) {
           logger.error?.(`[personal-core] ${tool.name} 注册失败: ${errorMessage(error)}`)
         }
@@ -310,11 +316,10 @@ export async function apply(ctx, config) {
 
   // ── P4 审计修复：assistant_skill_run（技能脚本执行门）─────────────────
   // 始终注册（即使 skills_enabled=false），由 execute 内 fail-closed 报中文错误。
-  if (typeof ctx.tools?.register === 'function') {
+  if (typeof ctx.tools?.include === 'function') {
     try {
       const runTool = createSkillRunTool({ ctx, config, homeDir })
-      const dispose = ctx.tools.register(runTool, { when: chiefWhen('assistant_skill_run') })
-      ctx.effect(() => dispose, 'personal-core: assistant_skill_run tool')
+      registerTool(runTool, chiefWhen('assistant_skill_run'), 'personal-core: assistant_skill_run tool')
     } catch (error) {
       logger.error?.(`[personal-core] assistant_skill_run 注册失败: ${errorMessage(error)}`)
     }
@@ -325,13 +330,12 @@ export async function apply(ctx, config) {
   // 安全门（确认/限流/审计/归档过滤）全在 dialog.js execute 内 fail-closed。
   // 用户 m14587：只开放「跨会话对话」工具给参谋长区域与会话桥白名单里的 root 会话；
   // 执行开关 / fs 写入 guard 不因此扩展到其他工作区。P7.5.2 补 G2 会话枚举（session_list）。
-  if (typeof ctx.tools?.register === 'function') {
+  if (typeof ctx.tools?.include === 'function') {
     try {
       for (const tool of createDialogTools({ ctx, config, homeDir })) {
         if (!tool?.name) continue
         try {
-          const dispose = ctx.tools.register(tool, { when: dialogWhen(tool.name) })
-          ctx.effect(() => dispose, `personal-core: ${tool.name} tool`)
+          registerTool(tool, dialogWhen(tool.name), `personal-core: ${tool.name} tool`)
         } catch (error) {
           logger.error?.(`[personal-core] ${tool.name} 注册失败: ${errorMessage(error)}`)
         }
@@ -347,13 +351,12 @@ export async function apply(ctx, config) {
   if (!watchEnabled) {
     logger.debug?.('[personal-core] 值守已关闭（opt-in）：设置页「值守」watch.enabled=true 才启动 60s 心跳')
   }
-  if (watchEnabled && typeof ctx.tools?.register === 'function') {
+  if (watchEnabled && typeof ctx.tools?.include === 'function') {
     try {
       for (const tool of createWatchTools({ ctx, config })) {
         if (!tool?.name) continue
         try {
-          const dispose = ctx.tools.register(tool, { when: chiefWhen(tool.name) })
-          ctx.effect(() => dispose, `personal-core: ${tool.name} tool`)
+          registerTool(tool, chiefWhen(tool.name), `personal-core: ${tool.name} tool`)
         } catch (error) {
           logger.error?.(`[personal-core] ${tool.name} 注册失败: ${errorMessage(error)}`)
         }
@@ -375,7 +378,7 @@ export async function apply(ctx, config) {
 
   // ── P4-C LAN 工具：动态挂载（失败必须可见，不再静默）───────────────
   // 审计 S-1：文件存在但导出缺失/注册抛错时，旧实现静默跳过 → 「插件活着但工具不存在」。
-  if (typeof ctx.tools?.register === 'function') {
+  if (typeof ctx.tools?.include === 'function') {
     let lanMod = null
     try {
       lanMod = await import('./lib/tools/lan.js')
@@ -395,16 +398,59 @@ export async function apply(ctx, config) {
           if (!shapeOk) {
             logger.warn?.('[personal-core] assistant_lan 未注册：createLanTool 返回形状不合法（需 name/parameters/execute）')
           } else {
-            const dispose = ctx.tools.register(lanTool, { when: chiefWhen('assistant_lan') })
-            if (typeof dispose === 'function') {
-              ctx.effect(() => dispose, 'personal-core: lan tool')
-            }
+            registerTool(lanTool, chiefWhen('assistant_lan'), 'personal-core: lan tool')
             logger.info?.('[personal-core] assistant_lan 已注册')
           }
         } catch (error) {
           logger.warn?.(`[personal-core] assistant_lan 注册失败: ${errorMessage(error)}`)
         }
       }
+    }
+  }
+
+  // ── 0.3.0 工具注册表：include 进全局层，按会话 set 可见工具 ────────────
+  const syncAgentToolSet = (agent) => {
+    if (!agent) return
+    try {
+      const names = []
+      for (const [toolName, gate] of toolGates) {
+        try {
+          if (gate({ agent })) names.push(toolName)
+        } catch {
+          /* 单个 gate 失败不影响其他工具 */
+        }
+      }
+      toolRegistry.set(agent, names)
+    } catch (error) {
+      logger.debug?.(`[personal-core] 工具可见性同步跳过: ${errorMessage(error)}`)
+    }
+  }
+  if (typeof ctx.tools?.include === 'function') {
+    try {
+      const disposeInclude = ctx.tools.include(toolRegistry)
+      ctx.effect(() => disposeInclude, 'personal-core: include tool registry')
+      logger.info?.(`[personal-core] 条件工具注册表已挂载（${toolGates.size} 个）`)
+    } catch (error) {
+      logger.error?.(`[personal-core] 工具注册表 include 失败: ${errorMessage(error)}`)
+    }
+  }
+  if (ctx.agents && typeof ctx.agents.list === 'function') {
+    try {
+      for (const agent of ctx.agents.list()) syncAgentToolSet(agent)
+    } catch (error) {
+      logger.debug?.(`[personal-core] 现有会话工具可见性同步跳过: ${errorMessage(error)}`)
+    }
+  }
+  if (typeof ctx.on === 'function') {
+    // 预设/模型等会话状态变化后重新同步（agent/created 之外的兜底）。
+    try {
+      const offPreset = ctx.on('agent-preset/selected', (payload) => {
+        const agent = payload?.agent ?? payload
+        syncAgentToolSet(agent)
+      })
+      if (typeof offPreset === 'function') ctx.effect(() => offPreset, 'personal-core: agent-preset tool visibility sync')
+    } catch (error) {
+      logger.debug?.(`[personal-core] agent-preset 钩子注册跳过: ${errorMessage(error)}`)
     }
   }
 
@@ -476,9 +522,21 @@ export async function apply(ctx, config) {
   const disabledToolsNow = () => normalizeToolNames(readConfigValue(config?.disabled_tools))
   const knownToolNames = () => {
     try {
-      const view = typeof ctx.tools?.view === 'function' ? ctx.tools.view() : null
-      const global = view && view.knownNames instanceof Set ? [...view.knownNames] : []
-      return [...new Set([...global, ...SESSION_TOOL_NAMES])]
+      const names = new Set()
+      try {
+        if (typeof ctx.tools?.getAll === 'function') {
+          for (const entry of ctx.tools.getAll() ?? []) {
+            if (entry?.name) names.add(entry.name)
+          }
+        }
+      } catch { /* 根未就绪时退回 names() */ }
+      try {
+        if (typeof ctx.tools?.names === 'function') {
+          const info = ctx.tools.names()
+          for (const name of info?.known ?? []) names.add(name)
+        }
+      } catch { /* 可选 */ }
+      return [...new Set([...names, ...SESSION_TOOL_NAMES])]
     } catch {
       return [...SESSION_TOOL_NAMES]
     }
@@ -523,7 +581,11 @@ export async function apply(ctx, config) {
       ].filter((name) => name !== 'run_code')
       let restrictable = null
       try {
-        restrictable = agent.ctx.tools.view(agent.ctx).restrictableNames
+        if (typeof agent.ctx.tools.names === 'function') {
+          restrictable = agent.ctx.tools.names(agent.ctx).restrictable
+        } else if (typeof agent.ctx.tools.view === 'function') {
+          restrictable = agent.ctx.tools.view(agent.ctx).restrictableNames
+        }
       } catch {
         restrictable = null
       }
@@ -544,6 +606,7 @@ export async function apply(ctx, config) {
     try {
       const off = ctx.on('agent/created', (payload) => {
         void publishToolCatalog()
+        syncAgentToolSet(payload?.agent)
         applyToolRestriction(payload?.agent)
       })
       if (typeof off === 'function') ctx.effect(() => off, 'personal-core: agent/created tool restriction')
@@ -552,7 +615,10 @@ export async function apply(ctx, config) {
         if (ns !== 'personal-core') return
         try {
           const agents = typeof ctx.agents?.list === 'function' ? ctx.agents.list() : []
-          for (const agent of agents) applyToolRestriction(agent)
+          for (const agent of agents) {
+            syncAgentToolSet(agent)
+            applyToolRestriction(agent)
+          }
         } catch (error) {
           logger.debug?.(`[personal-core] 工具开关热应用跳过: ${errorMessage(error)}`)
         }
