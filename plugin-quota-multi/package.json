@@ -6,10 +6,11 @@
   "author": "Minokun (upstream); Xiaomi MiMo adapter by this fork",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Minokun/dsh-quota.git"
+    "url": "git+https://github.com/orphiczhou/dsh-mroute.git",
+    "directory": "plugin-quota-multi"
   },
-  "homepage": "https://github.com/Minokun/dsh-quota#readme",
-  "bugs": "https://github.com/Minokun/dsh-quota/issues",
+  "homepage": "https://github.com/orphiczhou/dsh-mroute/tree/main/plugin-quota-multi",
+  "bugs": "https://github.com/orphiczhou/dsh-mroute/issues",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

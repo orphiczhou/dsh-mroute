@@ -124,6 +124,13 @@ plugin-personal-core/
   files 清单只含运行面（tmp/ 与测试不发布）
 ```
 
+## 原生依赖与源码安装注意
+
+本插件的语音面（`lib/voice/`，供 orb 融合版复用）涉及原生模块：`koffi`（FFI）、`node-cpal`（音频采集）、`sherpa-onnx-node`（本地 ASR）。从源码安装（`dsh plugin add github:...`）在 pnpm 11 下可能遇到两个已知点：
+
+- 需要构建脚本的原生依赖会触发 `ERR_PNPM_IGNORED_BUILDS`，并且会卡住**该 profile 后续所有** `dsh plugin add`（不限于本包）。解法是在 profile 的 `pnpm-workspace.yaml` 加 `allowBuilds: { koffi: true, node-cpal: true, sherpa-onnx-node: true }`（pnpm 11 已弃用 `onlyBuiltDependencies`）。
+- 不装语音依赖不影响核心功能：项目册 / 记忆 / 值守 / 跨会话桥等纯 JS 路径照常工作，语音入口会降级提示。
+
 ## 许可
 
 MIT。插件自研；调研参考 DeepSeek 官方 superagent prototype、droy、dsh-world、dsh-living 等公开项目，仅借鉴设计，不复制实现。

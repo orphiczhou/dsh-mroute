@@ -1,6 +1,7 @@
 {
   "name": "@local/dsh-orch-keeper",
   "version": "0.1.0-mvp",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "main": "index.js",
